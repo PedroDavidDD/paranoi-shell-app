@@ -2,11 +2,19 @@
 //! mpv's JSON IPC, one JSON object per line. mpv finds the sound through
 //! yt-dlp, which its own `ytdl://` addresses call.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-/// How many results of a search are queued.
-const SEARCH_RESULTS: usize = 10;
+/// How many results of a search are queued: best match, so the app's own
+/// playlist owns "next" instead of repeating copies of the same search.
+const SEARCH_RESULTS: usize = 1;
+
+/// Initial playlist entries shown the first time YouTube mode is opened.
+pub const DEFAULT_QUERIES: [&str; 2] = [
+    "a little faster by tomorrow",
+    "廻廻奇譚 - Eve MV(Live Film ver)",
+];
 
 const HOSTS: [&str; 5] = [
     "youtube.com",
@@ -16,10 +24,186 @@ const HOSTS: [&str; 5] = [
     "youtu.be",
 ];
 
+fn normalize_spaces(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalized_key(text: &str) -> String {
+    normalize_spaces(text).to_lowercase()
+}
+
+/// One saved song in the YouTube playlist/history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackEntry {
+    /// Original search text or YouTube link.
+    pub query: String,
+    /// Display name: starts as `query` and updates to mpv's title once played.
+    pub title: String,
+}
+
+impl TrackEntry {
+    pub fn new(query: impl Into<String>) -> Self {
+        let cleaned = normalize_spaces(&query.into());
+        Self {
+            title: cleaned.clone(),
+            query: cleaned,
+        }
+    }
+}
+
+/// Persisted YouTube track list with an optional active index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playlist {
+    pub items: Vec<TrackEntry>,
+    #[serde(default)]
+    pub current: Option<usize>,
+}
+
+impl Playlist {
+    pub fn default_list() -> Self {
+        Self {
+            items: DEFAULT_QUERIES.into_iter().map(TrackEntry::new).collect(),
+            current: None,
+        }
+    }
+
+    pub fn from_json_or_default(raw: &str) -> Self {
+        let Ok(mut playlist) = serde_json::from_str::<Self>(raw) else {
+            return Self::default_list();
+        };
+        playlist.items.retain(|entry| target(&entry.query).is_some());
+        if playlist.items.is_empty() {
+            return Self::default_list();
+        }
+        playlist.current = None;
+        playlist
+    }
+
+    pub fn to_json(&self) -> Option<String> {
+        serde_json::to_string_pretty(self).ok()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn current_index(&self) -> Option<usize> {
+        self.current
+    }
+
+    pub fn current_entry(&self) -> Option<&TrackEntry> {
+        self.current.and_then(|index| self.items.get(index))
+    }
+
+    pub fn has_next(&self) -> bool {
+        self.current.is_some_and(|index| index + 1 < self.items.len())
+    }
+
+    pub fn next_index(&self) -> Option<usize> {
+        let index = self.current?;
+        let next = index + 1;
+        (next < self.items.len()).then_some(next)
+    }
+
+    pub fn select(&mut self, index: usize) -> Option<&TrackEntry> {
+        if index >= self.items.len() {
+            return None;
+        }
+        self.current = Some(index);
+        self.items.get(index)
+    }
+
+    /// Add `query` (or select it if already in the list). Returns `None` when
+    /// `query` is empty or a non-YouTube URL.
+    pub fn add_or_select(&mut self, query: &str) -> Option<usize> {
+        let cleaned = normalize_spaces(query);
+        target(&cleaned)?;
+        let key = normalized_key(&cleaned);
+        if let Some(existing) = self.items.iter().position(|entry| {
+            normalized_key(&entry.query) == key || normalized_key(&entry.title) == key
+        }) {
+            self.current = Some(existing);
+            return Some(existing);
+        }
+        let index = self.items.len();
+        self.items.push(TrackEntry::new(cleaned));
+        self.current = Some(index);
+        Some(index)
+    }
+
+    /// Replace the active item's display title with the resolved YouTube title.
+    pub fn update_current_title(&mut self, title: &str) -> bool {
+        let title = title.trim();
+        if title.is_empty() {
+            return false;
+        }
+        let Some(entry) = self.current.and_then(|index| self.items.get_mut(index)) else {
+            return false;
+        };
+        if entry.title == title {
+            return false;
+        }
+        entry.title = title.to_string();
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        self.items.remove(index);
+        self.current = match self.current {
+            Some(current) if current == index => None,
+            Some(current) if current > index => Some(current - 1),
+            other => other,
+        };
+        true
+    }
+
+    /// One query or link per line, ready to save as `.txt`.
+    pub fn to_plain_text(&self) -> String {
+        self.items
+            .iter()
+            .map(|entry| entry.query.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Append valid lines from a `.txt` file, skipping blanks, `#` comments,
+    /// non-YouTube links and duplicates. Returns how many tracks were added.
+    pub fn import_plain_text(&mut self, text: &str) -> usize {
+        let mut added = 0;
+        for raw in text.lines() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let cleaned = normalize_spaces(trimmed);
+            if target(&cleaned).is_none() {
+                continue;
+            }
+            let key = normalized_key(&cleaned);
+            let exists = self.items.iter().any(|entry| {
+                normalized_key(&entry.query) == key || normalized_key(&entry.title) == key
+            });
+            if exists {
+                continue;
+            }
+            self.items.push(TrackEntry::new(cleaned));
+            added += 1;
+        }
+        added
+    }
+}
+
 /// The address mpv loads for what the user typed: a YouTube link, or words to
 /// search for. `None` when it is empty or a link to somewhere else.
 pub fn target(typed: &str) -> Option<String> {
-    let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let typed = normalize_spaces(typed);
     if typed.is_empty() {
         return None;
     }
@@ -147,7 +331,7 @@ mod tests {
     fn words_are_searched_and_links_are_played() {
         assert_eq!(
             target("  a little   faster "),
-            Some("ytdl://ytsearch10:a little faster".into())
+            Some("ytdl://ytsearch1:a little faster".into())
         );
         assert_eq!(
             target("https://www.youtube.com/watch?v=abc&t=5"),
@@ -158,6 +342,76 @@ mod tests {
             Some("ytdl://https://youtu.be/abc".into())
         );
         assert_eq!(target("   "), None);
+    }
+
+    #[test]
+    fn default_playlist_has_the_two_initial_tracks() {
+        let playlist = Playlist::default_list();
+        assert_eq!(playlist.len(), 2);
+        assert_eq!(playlist.items[0].query, "a little faster by tomorrow");
+        assert_eq!(playlist.items[1].query, "廻廻奇譚 - Eve MV(Live Film ver)");
+        assert_eq!(playlist.current_index(), None);
+        assert!(!playlist.has_next());
+    }
+
+    #[test]
+    fn playlist_adds_dedupes_advances_and_stops_at_end() {
+        let mut playlist = Playlist::default_list();
+        assert_eq!(playlist.select(0).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[0]));
+        assert!(playlist.has_next());
+        assert_eq!(playlist.next_index(), Some(1));
+
+        // Selecting the last track disables next.
+        assert_eq!(playlist.select(1).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[1]));
+        assert!(!playlist.has_next());
+        assert_eq!(playlist.next_index(), None);
+
+        // Adding a duplicate selects existing entry without growing the list.
+        assert_eq!(playlist.add_or_select("  A LITTLE   FASTER BY TOMORROW "), Some(0));
+        assert_eq!(playlist.len(), 2);
+
+        // Adding a new track appends and selects it.
+        assert_eq!(playlist.add_or_select("en los años mil 600"), Some(2));
+        assert_eq!(playlist.len(), 3);
+        assert!(!playlist.has_next());
+
+        // Non-YouTube links are rejected.
+        assert_eq!(playlist.add_or_select("https://example.com/song"), None);
+    }
+
+    #[test]
+    fn playlist_removes_and_adjusts_active_index() {
+        let mut playlist = Playlist::default_list();
+        playlist.select(1);
+        assert!(playlist.remove(0));
+        assert_eq!(playlist.current_index(), Some(0));
+        assert!(playlist.remove(0));
+        assert_eq!(playlist.current_index(), None);
+        assert!(!playlist.remove(0));
+    }
+
+    #[test]
+    fn playlist_plain_text_and_json_round_trip() {
+        let mut playlist = Playlist::default_list();
+        let exported = playlist.to_plain_text();
+        assert_eq!(exported, "a little faster by tomorrow\n廻廻奇譚 - Eve MV(Live Film ver)");
+
+        let added = playlist.import_plain_text(
+            "# comment\n\na little faster by tomorrow\nhttps://example.com/bad\nnew song\n",
+        );
+        assert_eq!(added, 1);
+        assert_eq!(playlist.len(), 3);
+
+        playlist.select(2);
+        assert!(playlist.update_current_title("New Song (Official)"));
+        let json = playlist.to_json().unwrap();
+        let restored = Playlist::from_json_or_default(&json);
+        assert_eq!(restored.len(), 3);
+        assert_eq!(restored.items[2].title, "New Song (Official)");
+        assert_eq!(restored.current_index(), None);
+
+        // Corrupt JSON falls back cleanly to defaults.
+        assert_eq!(Playlist::from_json_or_default("not json").len(), DEFAULT_QUERIES.len());
     }
 
     #[test]

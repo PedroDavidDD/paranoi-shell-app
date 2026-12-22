@@ -55,12 +55,19 @@ fn tool(name: &str) -> Option<PathBuf> {
     pi_rpc::find_program(&format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// How many times the user stopped YouTube.
+/// How many times the user cancelled or replaced a YouTube load.
 static STOPS: AtomicUsize = AtomicUsize::new(0);
 
-/// Taken when a piece is asked for: a stop after it cancels the piece, even
+/// Taken when a piece is asked for: a newer load or stop invalidates it, even
 /// one that mpv hasn't received yet.
+#[derive(Clone, Copy)]
 pub struct Ticket(usize);
+
+impl Ticket {
+    pub fn is_stale(self) -> bool {
+        self.0 != STOPS.load(Ordering::SeqCst)
+    }
+}
 
 pub fn ticket() -> Ticket {
     Ticket(STOPS.load(Ordering::SeqCst))
@@ -207,24 +214,33 @@ fn start(volume: u32) -> Result<(), Error> {
 /// Replace the queue with `target` ([`youtube::target`]), playing, starting
 /// mpv when it isn't running. Returns before anything is heard:
 /// [`wait_loaded`] tells.
-pub fn load(target: &str, volume: u32, ticket: &Ticket) -> Result<(), Error> {
+pub fn load(target: &str, volume: u32, ticket: Ticket) -> Result<(), Error> {
+    if ticket.is_stale() {
+        return Err(Error::Stopped);
+    }
     start(volume)?;
+    if ticket.is_stale() {
+        return Err(Error::Stopped);
+    }
     ask(vec![
+        json!(["stop"]),
         json!(["loadfile", target, "replace"]),
         json!(["set_property", "pause", false]),
     ])?;
-    if ticket.0 != STOPS.load(Ordering::SeqCst) {
-        quit();
+    if ticket.is_stale() {
         return Err(Error::Stopped);
     }
     Ok(())
 }
 
 /// Wait until the piece [`load`] asked for can be heard.
-pub fn wait_loaded() -> Result<Option<Playback>, Error> {
+pub fn wait_loaded(ticket: Ticket) -> Result<Option<Playback>, Error> {
     let deadline = Instant::now() + LOAD;
     let mut idle_since = None;
     loop {
+        if ticket.is_stale() {
+            return Err(Error::Stopped);
+        }
         match ask_playback()? {
             Some(state) if !state.loading => return Ok(Some(state)),
             Some(_) => idle_since = None,
@@ -236,7 +252,9 @@ pub fn wait_loaded() -> Result<Option<Playback>, Error> {
             }
         }
         if Instant::now() > deadline {
-            quit();
+            if !ticket.is_stale() {
+                quit();
+            }
             return Err(Error::NotFound);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -264,10 +282,6 @@ pub fn set_paused(paused: bool) -> Result<Option<Playback>, Error> {
 
 pub fn set_volume(percent: u32) -> Result<Option<Playback>, Error> {
     run(json!(["set_property", "volume", percent]))
-}
-
-pub fn next() -> Result<Option<Playback>, Error> {
-    run(json!(["playlist-next"]))
 }
 
 /// Move by `seconds`, back when negative.

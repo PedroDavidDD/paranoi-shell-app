@@ -29,13 +29,32 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gentle_core::music::MusicState;
-use gentle_core::youtube::Playback;
+use gentle_core::youtube::{Playback, Playlist};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 
 use crate::features::setup::music::{self as setup, MusicStatus};
 use crate::shared::language;
+
+/// Saved YouTube playlist file inside the app's data folder.
+const PLAYLIST_FILE: &str = "youtube-playlist.json";
+/// Default file name when exporting the YouTube playlist as plain text.
+const PLAYLIST_EXPORT_FILE: &str = "paranoi-youtube-playlist.txt";
+
+fn playlist_path() -> Option<PathBuf> {
+    crate::shared::data_dir::app().map(|dir| dir.join(PLAYLIST_FILE))
+}
+
+fn load_playlist() -> Playlist {
+    let Some(path) = playlist_path() else {
+        return Playlist::default_list();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Playlist::default_list();
+    };
+    Playlist::from_json_or_default(&raw)
+}
 
 /// How often a window in the background checks whether it came back.
 const INACTIVE_POLL: Duration = Duration::from_secs(2);
@@ -178,6 +197,12 @@ pub struct Music {
     state: Option<MusicState>,
     /// `None`: YouTube has nothing to play.
     track: Option<Playback>,
+    /// Saved YouTube playlist/history (persisted as JSON).
+    playlist: Playlist,
+    /// Whether the numbered YouTube list panel is open.
+    playlist_open: bool,
+    /// Advance to the next playlist entry when the current YouTube track ends.
+    auto_advance: bool,
     job: Option<Job>,
     /// The last mood's result or the last error: text and whether it went well.
     note: Option<(String, bool)>,
@@ -241,9 +266,9 @@ impl Music {
                 let percent = value.round().clamp(0., 100.) as u32;
                 this.set_volume(percent, cx);
             }),
-            cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+            cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    this.submit_query(cx);
+                    this.submit_query(window, cx);
                 }
             }),
             cx.subscribe(&progress, |this, _, event: &SliderEvent, cx| match event {
@@ -266,6 +291,9 @@ impl Music {
             source: Source::Gentle,
             state: None,
             track: None,
+            playlist: load_playlist(),
+            playlist_open: false,
+            auto_advance: false,
             job: None,
             note: None,
             watching: false,
@@ -291,6 +319,8 @@ impl Music {
                 let Ok((wait, asks)) = this.update_in(cx, |this, window, _| {
                     if window.is_window_active() {
                         this.next_poll()
+                    } else if this.auto_advance && this.source == Source::YouTube {
+                        (INACTIVE_POLL, true)
                     } else {
                         (INACTIVE_POLL, false)
                     }
@@ -410,6 +440,9 @@ impl Music {
             return;
         }
         self.source = source;
+        if source == Source::Gentle {
+            self.playlist_open = false;
+        }
         self.note = None;
         self.volume_pending = None;
         match source {
@@ -492,12 +525,114 @@ impl Music {
         }
     }
 
+    fn save_playlist(&self, cx: &mut Context<Self>) {
+        let Some(path) = playlist_path() else {
+            return;
+        };
+        let Some(json) = self.playlist.to_json() else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, json);
+            })
+            .detach();
+    }
+
+    fn toggle_playlist(&mut self, cx: &mut Context<Self>) {
+        self.playlist_open = !self.playlist_open;
+        cx.notify();
+    }
+
+    fn remove_playlist_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.playlist.remove(index) {
+            return;
+        }
+        self.save_playlist(cx);
+        cx.notify();
+    }
+
+    fn import_playlist(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(language::text(cx, "music.youtube.import_prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { std::fs::read_to_string(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(text) => {
+                        let added = this.playlist.import_plain_text(&text);
+                        if added > 0 {
+                            this.save_playlist(cx);
+                            let label = language::text(cx, "music.youtube.imported");
+                            this.note = Some((format!("+{added} {label}"), true));
+                        } else {
+                            this.note =
+                                Some((language::text(cx, "music.youtube.import_empty"), false));
+                        }
+                    }
+                    Err(error) => {
+                        this.note = Some((error.to_string(), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_playlist(&mut self, cx: &mut Context<Self>) {
+        let folder = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let text = self.playlist.to_plain_text();
+        let picked = cx.prompt_for_new_path(&folder, Some(PLAYLIST_EXPORT_FILE));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, text) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(match result {
+                    Ok(()) => (language::text(cx, "music.youtube.exported"), true),
+                    Err(error) => (error.to_string(), false),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn apply_track(
         &mut self,
         track: Option<Playback>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_active = self.track.as_ref().is_some_and(|t| !t.loading && t.playing);
+        let ended = was_active
+            && track.is_none()
+            && self.source == Source::YouTube
+            && self.job.is_none()
+            && self.auto_advance;
         if self.track == track {
             return;
         }
@@ -511,10 +646,20 @@ impl Music {
                 self.progress
                     .update(cx, |s, cx| s.set_value(percent, window, cx));
             }
+            if !track.loading && self.playlist.update_current_title(&track.title) {
+                self.save_playlist(cx);
+            }
         }
         self.track = track;
         if was_playing != self.playing() {
             cx.emit(MusicChanged);
+        }
+        if ended {
+            if let Some(next_index) = self.playlist.next_index() {
+                self.play_playlist_index(next_index, cx);
+                return;
+            }
+            self.auto_advance = false;
         }
         cx.notify();
     }
@@ -536,6 +681,7 @@ impl Music {
     }
 
     fn stop_youtube(&mut self, cx: &mut Context<Self>) {
+        self.auto_advance = false;
         youtube::cancel();
         self.send_youtube(
             || {
@@ -546,25 +692,51 @@ impl Music {
         );
     }
 
-    /// Play what the YouTube field says.
-    fn submit_query(&mut self, cx: &mut Context<Self>) {
+    /// Play what the YouTube field says, clearing the field when accepted.
+    fn submit_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
-        self.play_query(query, cx);
+        if self.play_query(query, cx) {
+            self.query.update(cx, |s, cx| s.set_value("", window, cx));
+        }
     }
 
-    /// Play a YouTube link, or what searching for `query` finds.
-    fn play_query(&mut self, query: String, cx: &mut Context<Self>) {
-        if query.trim().is_empty() || self.job.is_some() {
+    /// Play a YouTube link, or add and play what searching for `query` finds.
+    fn play_query(&mut self, query: String, cx: &mut Context<Self>) -> bool {
+        if query.trim().is_empty() {
+            return false;
+        }
+        if matches!(self.job, Some(Job::Starting | Job::Composing(_))) {
+            return false;
+        }
+        let Some(index) = self.playlist.add_or_select(&query) else {
+            self.note = Some((language::text(cx, "music.youtube.not_a_link"), false));
+            cx.notify();
+            return false;
+        };
+        self.save_playlist(cx);
+        self.play_playlist_index(index, cx);
+        true
+    }
+
+    /// Load and play `playlist.items[index]` through mpv + yt-dlp.
+    fn play_playlist_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if matches!(self.job, Some(Job::Starting | Job::Composing(_))) {
             return;
         }
-        let Some(target) = gentle_core::youtube::target(&query) else {
+        let Some(entry) = self.playlist.select(index).cloned() else {
+            return;
+        };
+        let Some(target) = gentle_core::youtube::target(&entry.query) else {
             self.note = Some((language::text(cx, "music.youtube.not_a_link"), false));
             cx.notify();
             return;
         };
-        let volume = self.volume.read(cx).value().start().round() as u32;
+        // Supersede any in-flight YouTube lookup without killing mpv.
+        youtube::cancel();
         let ticket = youtube::ticket();
-        self.job = Some(Job::Finding(query.trim().to_string()));
+        let volume = self.volume.read(cx).value().start().round() as u32;
+        self.auto_advance = false;
+        self.job = Some(Job::Finding(entry.title));
         self.note = None;
         cx.notify();
         self._job = cx.spawn(async move |this, cx| {
@@ -572,16 +744,23 @@ impl Music {
                 .background_executor()
                 .spawn(async move {
                     exclusively(silence_gentle, || {
-                        youtube::load(&target, volume, &ticket).map_err(Failure::YouTube)
+                        youtube::load(&target, volume, ticket).map_err(Failure::YouTube)
                     })?;
-                    youtube::wait_loaded().map_err(Failure::YouTube)
+                    youtube::wait_loaded(ticket).map_err(Failure::YouTube)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if ticket.is_stale() {
+                    return;
+                }
                 this.job = None;
                 match result {
-                    Ok(track) => this.apply_track(track, window, cx),
+                    Ok(track) => {
+                        this.auto_advance = track.is_some();
+                        this.apply_track(track, window, cx);
+                    }
                     Err(failure) => {
+                        this.auto_advance = false;
                         this.note = failure.text(cx).map(|text| (text, false));
                         this.apply_track(None, window, cx);
                     }
@@ -675,6 +854,13 @@ impl Music {
     }
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.source == Source::YouTube && self.track.is_none() {
+            if !self.playlist.is_empty() {
+                let index = self.playlist.current_index().unwrap_or(0);
+                self.play_playlist_index(index, cx);
+            }
+            return;
+        }
         let playing = match self.source {
             Source::Gentle => self.state.as_ref().is_some_and(|s| s.playing),
             Source::YouTube => self.track.as_ref().is_some_and(|t| t.playing),
@@ -707,7 +893,10 @@ impl Music {
                         })
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| match result {
-                        Ok(track) => this.apply_track(track, window, cx),
+                        Ok(track) => {
+                            this.auto_advance = track.is_some();
+                            this.apply_track(track, window, cx);
+                        }
                         Err(failure) => {
                             this.note = failure.text(cx).map(|text| (text, false));
                             cx.notify();
@@ -722,7 +911,11 @@ impl Music {
     pub fn next(&mut self, cx: &mut Context<Self>) {
         match self.source {
             Source::Gentle => self.send("next", None, None, CONTROL_TIMEOUT, cx),
-            Source::YouTube => self.send_youtube(youtube::next, cx),
+            Source::YouTube => {
+                if let Some(next_index) = self.playlist.next_index() {
+                    self.play_playlist_index(next_index, cx);
+                }
+            }
         }
     }
 

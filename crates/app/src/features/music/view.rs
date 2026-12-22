@@ -46,68 +46,71 @@ fn bar_level(i: usize, t: f32) -> f32 {
 
 impl Music {
     /// The piece: a petal disc with a note, its name and what it is, and the
-    /// stop button; or the invitation to start.
+    /// stop button (Gentle) or playlist toggle (YouTube).
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let (title, details) = match (self.source, &self.state, &self.track) {
-            (Source::YouTube, _, Some(track)) if !track.loading => (
-                track.title.clone(),
-                format!("YouTube · {} / {}", track.place, track.count),
-            ),
-            (Source::YouTube, _, _) => (
-                "YouTube".to_string(),
-                language::text(cx, "music.youtube.subtitle"),
-            ),
-            (Source::Gentle, Some(state), _) => {
-                let mut details = state.details();
-                if !state.mood.is_empty() {
-                    details = format!("{details} · \u{201c}{}\u{201d}", state.mood);
-                }
-                (state.name.clone(), details)
-            }
-            (Source::Gentle, None, _) => (
-                language::text(cx, "music.title"),
-                language::text(cx, "music.subtitle"),
-            ),
-        };
-        let stoppable = match self.source {
-            Source::Gentle => self.state.is_some(),
-            Source::YouTube => self.track.is_some() || self.job.is_some(),
-        };
-        h_flex()
-            .gap_2p5()
+        let (title, details) = self.header_copy(cx);
+        let badge = div()
+            .size(rems(36. / 16.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(rems(ui::ISLAND_ROW / 16.))
+            .bg(ui::petal().opacity(0.14))
+            .text_color(ui::petal())
+            .child(Icon::new(IconName::Music).small());
+        let labels = v_flex()
+            .flex_1()
+            .min_w_0()
             .child(
                 div()
-                    .size(rems(36. / 16.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(rems(ui::ISLAND_ROW / 16.))
-                    .bg(ui::petal().opacity(0.14))
-                    .text_color(ui::petal())
-                    .child(Icon::new(IconName::Music).small()),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui::fg())
+                    .truncate()
+                    .child(title),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui::fg())
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .truncate()
-                            .child(details),
-                    ),
-            )
-            .when(stoppable, |d| {
+                div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .truncate()
+                    .child(details),
+            );
+        if self.source == Source::YouTube {
+            return h_flex()
+                .gap_1p5()
+                .items_center()
+                .child(
+                    div()
+                        .id("music-youtube-header")
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(rems(ui::ISLAND_ROW / 16.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(ui::surface_hover()))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(language::text(cx, "music.youtube.list_tip"))
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_playlist(cx)))
+                        .child(h_flex().gap_2p5().child(badge).child(labels)),
+                )
+                .child(
+                    ActionButton::new("music-youtube-list")
+                        .ghost()
+                        .xsmall()
+                        .selected(self.playlist_open)
+                        .icon(Icon::new(IconName::List))
+                        .tooltip(language::text(cx, "music.youtube.list_tip"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_playlist(cx))),
+                );
+        }
+        h_flex()
+            .gap_2p5()
+            .child(badge)
+            .child(labels)
+            .when(self.state.is_some(), |d| {
                 d.child(
                     ActionButton::new("music-stop")
                         .ghost()
@@ -117,6 +120,172 @@ impl Music {
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
             })
+    }
+
+    fn header_copy(&self, cx: &App) -> (String, String) {
+        if self.source == Source::YouTube {
+            let count = self.playlist.len();
+            let place = self
+                .playlist
+                .current_index()
+                .map(|index| format!("YouTube · {} / {count}", index + 1));
+            if let Some(track) = self.track.as_ref().filter(|track| !track.loading) {
+                let title = if !track.title.is_empty() {
+                    track.title.clone()
+                } else {
+                    self.playlist
+                        .current_entry()
+                        .map_or_else(|| "YouTube".to_string(), |entry| entry.title.clone())
+                };
+                let details = place.unwrap_or_else(|| language::text(cx, "music.youtube.subtitle"));
+                return (title, details);
+            }
+            if let Some(entry) = self.playlist.current_entry() {
+                let details = place.unwrap_or_else(|| language::text(cx, "music.youtube.subtitle"));
+                return (entry.title.clone(), details);
+            }
+            return ("YouTube".to_string(), language::text(cx, "music.youtube.subtitle"));
+        }
+        match &self.state {
+            Some(state) => {
+                let mut details = state.details();
+                if !state.mood.is_empty() {
+                    details = format!("{details} · \u{201c}{}\u{201d}", state.mood);
+                }
+                (state.name.clone(), details)
+            }
+            None => (language::text(cx, "music.title"), language::text(cx, "music.subtitle")),
+        }
+    }
+
+    /// Numbered YouTube playlist/history with `.txt` import and export.
+    fn render_playlist(&self, cx: &mut Context<Self>) -> Div {
+        let rows: Vec<_> = (0..self.playlist.len())
+            .map(|index| self.render_playlist_row(index, cx))
+            .collect();
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_1()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui::muted())
+                    .child(format!(
+                        "{} · {}",
+                        language::text(cx, "music.youtube.list_title"),
+                        self.playlist.len()
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        ActionButton::new("music-youtube-import")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Upload))
+                            .tooltip(language::text(cx, "music.youtube.import_tip"))
+                            .on_click(cx.listener(|this, _, _, cx| this.import_playlist(cx))),
+                    )
+                    .child(
+                        ActionButton::new("music-youtube-export")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Download))
+                            .tooltip(language::text(cx, "music.youtube.export_tip"))
+                            .disabled(self.playlist.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| this.export_playlist(cx))),
+                    ),
+            );
+        let list_body = if rows.is_empty() {
+            div()
+                .px_2()
+                .py_3()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, "music.youtube.list_empty"))
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("music-youtube-list-items")
+                .max_h(rems(190. / 16.))
+                .overflow_y_scroll()
+                .gap_0p5()
+                .children(rows)
+                .into_any_element()
+        };
+        v_flex()
+            .p_2()
+            .gap_1p5()
+            .rounded(rems(ui::ISLAND_ROW / 16.))
+            .bg(ui::well())
+            .border_1()
+            .border_color(ui::border())
+            .child(header)
+            .child(list_body)
+    }
+
+    fn render_playlist_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let entry = &self.playlist.items[index];
+        let is_active = self.playlist.current_index() == Some(index);
+        let number_color = if is_active { ui::petal() } else { ui::faint() };
+        h_flex()
+            .items_center()
+            .gap_1()
+            .rounded(rems(6. / 16.))
+            .when(is_active, |d| d.bg(ui::petal().opacity(0.12)))
+            .hover(|d| d.bg(ui::surface_hover()))
+            .child(
+                div()
+                    .id(("music-youtube-item", index))
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.play_playlist_index(index, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(20. / 16.))
+                                    .text_size(ui::code_rems(11.))
+                                    .font_family(ui::mono())
+                                    .text_color(number_color)
+                                    .child(format!("{}.", index + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .truncate()
+                                    .when(is_active, |d| {
+                                        d.font_weight(FontWeight::SEMIBOLD).text_color(ui::petal())
+                                    })
+                                    .when(!is_active, |d| d.text_color(ui::fg()))
+                                    .child(entry.title.clone()),
+                            ),
+                    ),
+            )
+            .child(
+                ActionButton::new(("music-youtube-remove", index))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip(language::text(cx, "music.youtube.remove_tip"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_playlist_item(index, cx);
+                    })),
+            )
     }
 
     /// The equalizer, in a sunken well: bars moving with the music while it
@@ -265,8 +434,25 @@ impl Music {
     fn render_track(&self, cx: &mut Context<Self>) -> Div {
         let track = self.track.as_ref().filter(|track| !track.loading);
         let playing = track.is_some_and(|track| track.playing);
-        let body = v_flex().gap_3().child(self.render_equalizer(playing, cx));
+        let body = v_flex()
+            .gap_3()
+            .when(!self.playlist_open, |d| d.child(self.render_equalizer(playing, cx)));
         let Some(track) = track else {
+            if !self.playlist_open && !self.playlist.is_empty() && self.job.is_none() {
+                return v_flex()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .child(self.render_equalizer(false, cx).w_full())
+                    .child(
+                        ActionButton::new("music-youtube-start")
+                            .small()
+                            .primary()
+                            .icon(Icon::new(IconName::Play))
+                            .label(language::text(cx, "music.start"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                    );
+            }
             return body;
         };
         let time = |seconds: f64| {
@@ -318,7 +504,7 @@ impl Music {
                         .small()
                         .icon(Icon::new(IconName::SkipForward))
                         .tooltip(language::text(cx, "music.youtube.next_tip"))
-                        .disabled(!track.has_next())
+                        .disabled(!self.playlist.has_next())
                         .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                 )
                 .child(self.render_volume(cx)),
@@ -338,8 +524,9 @@ impl Music {
                             .child(Input::new(&self.query).appearance(false).small()),
                     )
                     .child(
-                        ui::key_button("music-query-send", "↵")
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_query(cx))),
+                        ui::key_button("music-query-send", "↵").on_click(
+                            cx.listener(|this, _, window, cx| this.submit_query(window, cx)),
+                        ),
                     ),
             )
             .child(self.render_note("music.youtube.hint", cx))
@@ -423,6 +610,7 @@ impl Render for Music {
         match self.source {
             Source::Gentle => body.child(self.render_now(cx)).child(self.render_mood(cx)),
             Source::YouTube => body
+                .when(self.playlist_open, |d| d.child(self.render_playlist(cx)))
                 .child(self.render_track(cx))
                 .child(self.render_query(cx)),
         }
