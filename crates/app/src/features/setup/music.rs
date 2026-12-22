@@ -451,6 +451,16 @@ mod tests {
     }
 
     #[test]
+    fn installs_the_native_port_only_on_windows() {
+        let local = spec(false, ARCHIVE);
+        assert_eq!(local.contains("paranoi-stream"), cfg!(windows));
+        assert!(spec(true, REMOTE_ARCHIVE).starts_with("gentle-stream[samples] @ "));
+        assert!(!REMOTE_ARCHIVE.contains("paranoi-stream"));
+        assert_eq!(PLAYER.ends_with(".exe"), cfg!(windows));
+        assert_eq!(UV.ends_with(".exe"), cfg!(windows));
+    }
+
+    #[test]
     fn accepts_the_bundled_player_when_its_file_exists() {
         let dir =
             std::env::temp_dir().join(format!("gentle-stream-pick-file-{}", std::process::id()));

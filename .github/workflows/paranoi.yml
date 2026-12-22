@@ -12,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: paranoi-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
     runs-on: windows-latest
@@ -30,9 +26,11 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Last, so a layout slip never hides what the tests say.
+      - if: always()
+        run: cargo fmt --check
 
   package:
     runs-on: windows-latest

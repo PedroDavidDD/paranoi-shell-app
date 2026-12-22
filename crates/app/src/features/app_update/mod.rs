@@ -36,8 +36,7 @@ use relaunch::{remove_leftovers, spawn_relaunch};
 use release::{Outcome, platform_asset};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_URL: &str =
-    "https://github.com/PedroDavidDD/paranoi-shell-app/releases";
+pub const RELEASES_URL: &str = "https://github.com/PedroDavidDD/paranoi-shell-app/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
 const BINARY: &str = "gentle-shell-gpui";

@@ -125,6 +125,7 @@ impl SettingsView {
             );
         };
         let busy = self.music.job.is_some();
+        let offer_samples = status.usable() && !status.samples && music::samples_supported();
         let (state, color) = if status.usable() {
             (
                 language::text(cx, "settings.integrations.music.ready"),
@@ -172,7 +173,7 @@ impl SettingsView {
             .child(
                 actions()
                     .mt_3()
-                    .when(status.usable() && !status.samples && music::samples_supported(), |d| {
+                    .when(offer_samples, |d| {
                         d.child(
                             action(
                                 "music-samples",
