@@ -13,6 +13,7 @@ use gentle_core::backend::Backend;
 use super::probe::run_logged;
 use super::{Log, Words, fetch, refresh_paths, toolchain_dir, user_home};
 use crate::features::backend;
+use crate::features::music::client;
 
 /// The gentle-stream commit the app installs, as a GitHub archive (no git
 /// needed): the merge of `ctl --json` (gentle-stream#29), which the app needs
@@ -21,7 +22,7 @@ use crate::features::backend;
 const ARCHIVE: &str = "https://github.com/Gentleman-Programming/gentle-stream/archive/af48631627ee20a0f9baa4d52e764bec6bb7290b.tar.gz";
 /// The native Windows port: upstream's player needs POSIX.
 #[cfg(windows)]
-const ARCHIVE: &str = "https://github.com/PedroDavidDD/paranoi-stream/archive/0261f70ec45b83c00f24810d285e503a7324e50b.tar.gz";
+const ARCHIVE: &str = "https://github.com/PedroDavidDD/paranoi-stream/archive/e23e159a913b51c097633f9e4131e0124e51b354.tar.gz";
 /// What a backend (always Linux) installs, whatever this computer runs.
 const REMOTE_ARCHIVE: &str = "https://github.com/Gentleman-Programming/gentle-stream/archive/af48631627ee20a0f9baa4d52e764bec6bb7290b.tar.gz";
 const PYTHON: &str = "3.13";
@@ -314,6 +315,7 @@ fn uv_command(uv: &Path, music: &Path) -> Command {
 /// instruments' Python binding needs the system FluidSynth library; without
 /// it, gentle-stream installs without them (its instruments are synthesized).
 pub fn install(log: &Log, words: &Words) -> Result<(), String> {
+    let _suspended = client::suspend();
     if let Some(choice) = super::remote::backend() {
         return remote_install(&choice, log, words);
     }
@@ -373,6 +375,7 @@ pub fn install_samples(log: &Log, words: &Words) -> Result<(), String> {
 /// Stop the music, then delete what the app installed. A gentle-stream you
 /// installed yourself is left alone.
 pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
+    let _suspended = client::suspend();
     if let Some(choice) = super::remote::backend() {
         return remote_remove(&choice, log, words);
     }

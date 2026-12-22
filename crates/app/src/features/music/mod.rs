@@ -14,7 +14,7 @@
 //! Cheap when idle: the state is polled every few seconds (to follow a player
 //! started elsewhere); the popover polls a little faster while it is open.
 
-mod client;
+pub mod client;
 mod view;
 
 pub use view::title_button;
@@ -350,9 +350,10 @@ impl Music {
         .detach();
     }
 
-    /// The user moved the volume. Each request is a whole process (about half
-    /// a second), so a drag never queues one per step: one request runs at a
-    /// time and, when it ends, the latest value (if it changed) goes next.
+    /// The user moved the volume. A request can take a whole process (about
+    /// half a second, with a player that has no `ctl-session`), so a drag
+    /// never queues one per step: one request runs at a time and, when it
+    /// ends, the latest value (if it changed) goes next.
     fn set_volume(&mut self, percent: u32, cx: &mut Context<Self>) {
         self.volume_touched = Some(Instant::now());
         self.volume_pending = Some(percent);

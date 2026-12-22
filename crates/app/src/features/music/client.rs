@@ -1,12 +1,13 @@
-//! Runs gentle-stream's `ctl --json` CLI to control the background player.
-//! Blocking; callers run it off the main thread. Every request is one short
-//! process (no socket, no key), started with `pi_rpc::command` and the app's
-//! combined PATH.
+//! Controls the background player through gentle-stream's CLI. Quick controls
+//! share one warm `ctl-session` process, one JSON line per request; slow
+//! requests, and players without `ctl-session`, use one `ctl --json` process
+//! each. Blocking; callers run it off the main thread.
 
 use std::ffi::OsString;
-use std::io::Read;
-use std::path::Path;
-use std::process::Stdio;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use gentle_core::music::{self, MusicState};
@@ -46,7 +47,214 @@ pub fn run(
     shell: Option<&Path>,
     timeout: Duration,
 ) -> Result<Option<MusicState>, Error> {
+    if uses_session(action, shell) {
+        match run_session(program, action, value, timeout) {
+            Ok(output) => return interpret(&output),
+            Err(error) if !error.can_retry() => return Err(Error::Failed(error.message())),
+            Err(_) => {}
+        }
+    }
     run_with(program, action, value, shell, timeout, spawn)
+}
+
+/// `start` and `mood` may take minutes: in the shared session they would hold
+/// up every other control.
+fn uses_session(action: &str, shell: Option<&Path>) -> bool {
+    shell.is_none() && !matches!(action, "start" | "mood")
+}
+
+fn request_line(action: &str, value: Option<&str>) -> String {
+    let value: Vec<&str> = value.into_iter().collect();
+    format!(
+        "{}\n",
+        serde_json::json!({ "action": action, "value": value })
+    )
+}
+
+/// Why the session gave no answer.
+#[derive(Debug, PartialEq, Eq)]
+enum SessionError {
+    /// The request never reached the player.
+    NotSent,
+    /// The player may have acted on the request: sending it again could skip
+    /// two pieces or undo a pause.
+    Lost(&'static str),
+}
+
+impl SessionError {
+    fn can_retry(&self) -> bool {
+        *self == Self::NotSent
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::NotSent => "gentle-stream didn't start".into(),
+            Self::Lost(message) => (*message).into(),
+        }
+    }
+}
+
+const TIMED_OUT: &str = "gentle-stream didn't answer in time.";
+const CLOSED: &str = "gentle-stream closed without answering.";
+/// argparse's exit code for a command it doesn't know: the player predates
+/// `ctl-session` and read no request.
+const UNKNOWN_COMMAND: i32 = 2;
+/// How long a session whose input closed has to end by itself.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+struct Session {
+    program: PathBuf,
+    child: Child,
+    input: ChildStdin,
+    output: mpsc::Receiver<String>,
+}
+
+impl Session {
+    fn start(program: &Path) -> Option<Self> {
+        let mut child = crate::features::setup::music::player_command(program)
+            .arg("ctl-session")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let input = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(Self {
+            program: program.to_path_buf(),
+            child,
+            input,
+            output,
+        })
+    }
+
+    fn request(
+        &mut self,
+        action: &str,
+        value: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Output, SessionError> {
+        self.input
+            .write_all(request_line(action, value).as_bytes())
+            .and_then(|()| self.input.flush())
+            .map_err(|_| SessionError::NotSent)?;
+        use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let line = match self.output.recv_timeout(timeout) {
+            Ok(line) => line,
+            Err(Timeout) => return Err(SessionError::Lost(TIMED_OUT)),
+            Err(Disconnected) => return Err(SessionError::Lost(CLOSED)),
+        };
+        Ok(Output {
+            success: true,
+            stdout: line.into_bytes(),
+            stderr: Vec::new(),
+        })
+    }
+
+    /// Close the session's input, which ends it, and kill it past
+    /// [`EXIT_GRACE`]. Its exit code, when it ended by itself.
+    fn close(self) -> Option<i32> {
+        let Self {
+            mut child, input, ..
+        } = self;
+        drop(input);
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.code(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+struct Shared {
+    session: Option<Session>,
+    /// A player known to lack `ctl-session`: don't try it on every request.
+    unsupported: Option<PathBuf>,
+    /// [`Suspended`] guards alive: no session may open.
+    suspended: usize,
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    session: None,
+    unsupported: None,
+    suspended: 0,
+});
+
+fn shared() -> MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps the session closed while it lives, so the player's files can be
+/// replaced or deleted (Windows locks a running program's).
+pub struct Suspended(());
+
+pub fn suspend() -> Suspended {
+    let mut shared = shared();
+    shared.suspended += 1;
+    if let Some(session) = shared.session.take() {
+        session.close();
+    }
+    Suspended(())
+}
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        let mut shared = shared();
+        shared.suspended -= 1;
+        // The player may be another version now.
+        shared.unsupported = None;
+    }
+}
+
+fn run_session(
+    program: &Path,
+    action: &str,
+    value: Option<&str>,
+    timeout: Duration,
+) -> Result<Output, SessionError> {
+    let mut shared = shared();
+    if shared.suspended > 0 || shared.unsupported.as_deref() == Some(program) {
+        return Err(SessionError::NotSent);
+    }
+    let mut session = match shared.session.take() {
+        Some(session) if session.program == program => session,
+        other => {
+            if let Some(stale) = other {
+                stale.close();
+            }
+            Session::start(program).ok_or(SessionError::NotSent)?
+        }
+    };
+    match session.request(action, value, timeout) {
+        Ok(output) => {
+            shared.session = Some(session);
+            Ok(output)
+        }
+        Err(error) => {
+            if session.close() == Some(UNKNOWN_COMMAND) {
+                shared.unsupported = Some(program.to_path_buf());
+                return Err(SessionError::NotSent);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// What the process runner reports back.
@@ -79,7 +287,7 @@ fn spawn(program: &Path, args: &[OsString], timeout: Duration) -> Result<Output,
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("gentle-stream didn't answer in time.".into());
+                return Err(TIMED_OUT.into());
             }
         }
     };
@@ -225,6 +433,92 @@ mod tests {
                 "--json"
             ])
         );
+    }
+
+    #[test]
+    fn writes_one_json_line_per_session_request() {
+        assert_eq!(
+            request_line("pause", None),
+            "{\"action\":\"pause\",\"value\":[]}\n"
+        );
+        assert_eq!(
+            request_line("volume", Some("35")),
+            "{\"action\":\"volume\",\"value\":[\"35\"]}\n"
+        );
+    }
+
+    #[test]
+    fn slow_requests_stay_out_of_the_shared_session() {
+        for action in ["status", "toggle", "pause", "next", "stop", "volume"] {
+            assert!(uses_session(action, None), "{action}");
+        }
+        assert!(!uses_session("start", None));
+        assert!(!uses_session("mood", None));
+        assert!(!uses_session("mood", Some(Path::new("gentle-shell"))));
+    }
+
+    /// A stand-in player: a script that logs each run and each request.
+    fn stand_in(name: &str, windows: &str, unix: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gentle-music-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, script) = if cfg!(windows) {
+            ("player.cmd", windows)
+        } else {
+            ("player", unix)
+        };
+        let program = dir.join(file);
+        std::fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (dir.join("runs.log"), program)
+    }
+
+    fn runs(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect()
+    }
+
+    /// One test, because the session is shared by the whole process.
+    #[test]
+    fn repeats_a_request_only_when_the_player_never_got_it() {
+        let timeout = Duration::from_secs(20);
+
+        // It read the request and died: `next` must not run twice.
+        let (log, player) = stand_in(
+            "lost",
+            "@echo off\r\necho %~1>>\"%~dp0runs.log\"\r\nset /p line=\r\nexit /b 1\r\n",
+            "#!/bin/sh\necho \"$1\" >>\"$(dirname \"$0\")/runs.log\"\nread line\nexit 1\n",
+        );
+        assert_eq!(
+            run(&player, "next", None, None, timeout),
+            Err(Error::Failed(CLOSED.into()))
+        );
+        assert_eq!(runs(&log), ["ctl-session"]);
+
+        // It predates `ctl-session`: each request runs once through `ctl`,
+        // and the session is tried only the first time.
+        let (log, player) = stand_in(
+            "old",
+            "@echo off\r\necho %~1>>\"%~dp0runs.log\"\r\nif %~1==ctl-session exit /b 2\r\necho {\"ok\": true, \"running\": false}\r\n",
+            "#!/bin/sh\necho \"$1\" >>\"$(dirname \"$0\")/runs.log\"\n[ \"$1\" = ctl-session ] && exit 2\necho '{\"ok\": true, \"running\": false}'\n",
+        );
+        assert_eq!(run(&player, "next", None, None, timeout), Ok(None));
+        assert_eq!(run(&player, "next", None, None, timeout), Ok(None));
+        assert_eq!(runs(&log), ["ctl-session", "ctl", "ctl"]);
+
+        // Suspended, for an install: no session opens.
+        let suspended = suspend();
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(run(&player, "status", None, None, timeout), Ok(None));
+        assert_eq!(runs(&log), ["ctl"]);
+        drop(suspended);
     }
 
     #[test]
