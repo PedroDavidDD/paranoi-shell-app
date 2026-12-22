@@ -172,7 +172,7 @@ impl SettingsView {
             .child(
                 actions()
                     .mt_3()
-                    .when(status.usable() && !status.samples, |d| {
+                    .when(status.usable() && !status.samples && music::samples_supported(), |d| {
                         d.child(
                             action(
                                 "music-samples",

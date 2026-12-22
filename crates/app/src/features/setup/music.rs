@@ -17,16 +17,36 @@ use crate::features::backend;
 /// The gentle-stream commit the app installs, as a GitHub archive (no git
 /// needed): the merge of `ctl --json` (gentle-stream#29), which the app needs
 /// and Gentle Shell's own `/gentle:music` pin (as of 4.8.0) predates.
+#[cfg(not(windows))]
 const ARCHIVE: &str = "https://github.com/Gentleman-Programming/gentle-stream/archive/af48631627ee20a0f9baa4d52e764bec6bb7290b.tar.gz";
+/// The native Windows port: upstream's player needs POSIX.
+#[cfg(windows)]
+const ARCHIVE: &str = "https://github.com/PedroDavidDD/paranoi-stream/archive/0261f70ec45b83c00f24810d285e503a7324e50b.tar.gz";
+/// What a backend (always Linux) installs, whatever this computer runs.
+const REMOTE_ARCHIVE: &str = "https://github.com/Gentleman-Programming/gentle-stream/archive/af48631627ee20a0f9baa4d52e764bec6bb7290b.tar.gz";
 const PYTHON: &str = "3.13";
+/// The player's and uv's file names here.
+const PLAYER: &str = if cfg!(windows) {
+    "gentle-stream.exe"
+} else {
+    "gentle-stream"
+};
+const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 
-/// gentle-stream needs POSIX (Unix sockets, `fcntl` locks).
-pub const SUPPORTED: bool = cfg!(unix);
+/// Upstream's gentle-stream needs POSIX (Unix sockets, `fcntl` locks); on
+/// Windows the app drives the native port ([`ARCHIVE`]).
+pub const SUPPORTED: bool = cfg!(any(unix, windows));
 
 /// The player can run where agents run: this computer when it is Unix, or
 /// a backend (Linux), whose audio WSLg carries to Windows.
 pub fn supported() -> bool {
     SUPPORTED || super::remote::backend().is_some()
+}
+
+/// Sampled instruments need the system FluidSynth library, which the native
+/// Windows player does not have.
+pub fn samples_supported() -> bool {
+    cfg!(unix) || super::remote::backend().is_some()
 }
 
 /// `player` ready to take its arguments: in the backend agents run in,
@@ -42,9 +62,9 @@ pub fn player_command(player: &Path) -> Command {
     command
 }
 
-fn spec(samples: bool) -> String {
+fn spec(samples: bool, archive: &str) -> String {
     format!(
-        "gentle-stream{} @ {ARCHIVE}",
+        "gentle-stream{} @ {archive}",
         if samples { "[samples]" } else { "" }
     )
 }
@@ -56,7 +76,7 @@ fn music_dir() -> Option<PathBuf> {
 
 fn app_player() -> Option<PathBuf> {
     music_dir()
-        .map(|dir| dir.join("bin").join("gentle-stream"))
+        .map(|dir| dir.join("bin").join(PLAYER))
         .filter(|path| path.is_file())
 }
 
@@ -70,7 +90,7 @@ pub fn player() -> Option<PathBuf> {
     pick_player(
         app_player(),
         pi_rpc::find_program("gentle-stream"),
-        user_home().join(".gentle-shell/music/bin/gentle-stream"),
+        user_home().join(".gentle-shell/music/bin").join(PLAYER),
     )
 }
 
@@ -234,7 +254,7 @@ fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), Stri
         backend::in_root(choice, &argv).ok_or_else(reach)
     };
     let install = |samples: bool| {
-        let spec = spec(samples);
+        let spec = spec(samples, REMOTE_ARCHIVE);
         run_logged(
             uv_command(&["tool", "install", "--force", "--python", PYTHON, &spec])?,
             "uv tool install",
@@ -303,7 +323,7 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
     let music = music_dir().ok_or_else(|| words.no_data_dir.clone())?;
     std::fs::create_dir_all(&music)
         .map_err(|e| format!("{} {}: {e}", words.error_create, music.display()))?;
-    let uv = music.join("uv");
+    let uv = music.join(UV);
     fetch::install_uv(&uv, log, words)?;
     log(format!(
         "{} {PYTHON} {}{}",
@@ -317,11 +337,13 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
             "--force",
             "--python",
             PYTHON,
-            &spec(samples),
+            &spec(samples, ARCHIVE),
         ]);
         run_logged(command, "uv tool install", log, words)
     };
-    if install(true).is_err() {
+    if !samples_supported() {
+        install(false)?;
+    } else if install(true).is_err() {
         log(words.music_samples_need_fluidsynth.clone());
         install(false)?;
     }

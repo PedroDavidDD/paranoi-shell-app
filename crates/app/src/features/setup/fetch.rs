@@ -728,6 +728,10 @@ pub fn uv_asset(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
             "uv-aarch64-unknown-linux-gnu.tar.gz",
             "229e194255c7958d86d56e8790d969a6f74736592133f0dfd0076f754c642c1d",
         ),
+        ("windows", "x86_64") => (
+            "uv-x86_64-pc-windows-msvc.zip",
+            "a2a8820d5eea32f08ef467ef3b7f66883a9b076d5737a2fc2fbb5f458d1bb50f",
+        ),
         _ => return None,
     })
 }
@@ -776,7 +780,8 @@ pub fn download_uv(
     }
     let unpacked = staging.0.join("unpacked");
     extract(&archive, &unpacked, words)?;
-    let uv = find_file(&unpacked, "uv").ok_or_else(|| words.uv_no_executable.clone())?;
+    let exe = if os == "windows" { "uv.exe" } else { "uv" };
+    let uv = find_file(&unpacked, exe).ok_or_else(|| words.uv_no_executable.clone())?;
     fs::copy(&uv, target).map_err(|e| format!("{} uv: {e}", words.error_install))?;
     #[cfg(unix)]
     {
