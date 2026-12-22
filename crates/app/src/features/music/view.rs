@@ -3,6 +3,7 @@
 //! field).
 
 use crate::shared::button::ActionButton;
+use gentle_core::youtube::clock;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
@@ -13,7 +14,7 @@ use gpui_kit::component::{Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Job, Music};
+use super::{Job, Music, Source};
 use crate::shared::language;
 use crate::shared::ui;
 
@@ -47,18 +48,30 @@ impl Music {
     /// The piece: a petal disc with a note, its name and what it is, and the
     /// stop button; or the invitation to start.
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
-        let (title, details) = match &self.state {
-            Some(state) => {
+        let (title, details) = match (self.source, &self.state, &self.track) {
+            (Source::YouTube, _, Some(track)) if !track.loading => (
+                track.title.clone(),
+                format!("YouTube · {} / {}", track.place, track.count),
+            ),
+            (Source::YouTube, _, _) => (
+                "YouTube".to_string(),
+                language::text(cx, "music.youtube.subtitle"),
+            ),
+            (Source::Gentle, Some(state), _) => {
                 let mut details = state.details();
                 if !state.mood.is_empty() {
                     details = format!("{details} · \u{201c}{}\u{201d}", state.mood);
                 }
                 (state.name.clone(), details)
             }
-            None => (
+            (Source::Gentle, None, _) => (
                 language::text(cx, "music.title"),
                 language::text(cx, "music.subtitle"),
             ),
+        };
+        let stoppable = match self.source {
+            Source::Gentle => self.state.is_some(),
+            Source::YouTube => self.track.is_some() || self.job.is_some(),
         };
         h_flex()
             .gap_2p5()
@@ -94,7 +107,7 @@ impl Music {
                             .child(details),
                     ),
             )
-            .when(self.state.is_some(), |d| {
+            .when(stoppable, |d| {
                 d.child(
                     ActionButton::new("music-stop")
                         .ghost()
@@ -171,45 +184,13 @@ impl Music {
                 );
         };
         let playing = state.playing;
-        let volume = self.volume.read(cx).value().start();
         v_flex()
             .gap_3()
             .child(self.render_equalizer(playing, cx))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        // The main control: a round petal button.
-                        div()
-                            .id("music-toggle")
-                            .size(rems(32. / 16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(ui::petal())
-                            .text_color(ui::popover_bg())
-                            .hover(|d| d.bg(ui::petal_active()))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if playing {
-                                    language::text(cx, "music.pause_tip")
-                                } else {
-                                    language::text(cx, "music.play_tip")
-                                })
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
-                            .child(
-                                Icon::new(if playing {
-                                    IconName::Pause
-                                } else {
-                                    IconName::Play
-                                })
-                                .small(),
-                            ),
-                    )
+                    .child(self.render_toggle(playing, cx))
                     .child(
                         ActionButton::new("music-next")
                             .ghost()
@@ -218,25 +199,157 @@ impl Music {
                             .tooltip(language::text(cx, "music.next_tip"))
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
-                    .child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border()))
-                    .child(Icon::new(IconName::Volume2).small().text_color(ui::faint()))
+                    .child(self.render_volume(cx)),
+            )
+    }
+
+    /// The main control: a round petal button.
+    fn render_toggle(&self, playing: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("music-toggle")
+            .size(rems(32. / 16.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .bg(ui::petal())
+            .text_color(ui::popover_bg())
+            .hover(|d| d.bg(ui::petal_active()))
+            .tooltip(move |window, cx| {
+                Tooltip::new(if playing {
+                    language::text(cx, "music.pause_tip")
+                } else {
+                    language::text(cx, "music.play_tip")
+                })
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+            .child(
+                Icon::new(if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                })
+                .small(),
+            )
+    }
+
+    fn render_volume(&self, cx: &App) -> Div {
+        let volume = self.volume.read(cx).value().start();
+        h_flex()
+            .flex_1()
+            .gap_2()
+            .child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border()))
+            .child(Icon::new(IconName::Volume2).small().text_color(ui::faint()))
+            .child(
+                div().flex_1().child(
+                    Slider::new(&self.volume)
+                        .horizontal()
+                        .accessibility_label(language::text(cx, "music.volume_label")),
+                ),
+            )
+            .child(
+                div()
+                    .w(rems(30. / 16.))
+                    .text_right()
+                    .text_size(ui::code_rems(12.))
+                    .font_family(ui::mono())
+                    .text_color(ui::faint())
+                    .child(format!("{volume:.0}%")),
+            )
+    }
+
+    /// YouTube's piece: how far it is, and its controls.
+    fn render_track(&self, cx: &mut Context<Self>) -> Div {
+        let track = self.track.as_ref().filter(|track| !track.loading);
+        let playing = track.is_some_and(|track| track.playing);
+        let body = v_flex()
+            .gap_3()
+            .child(self.render_equalizer(playing, cx));
+        let Some(track) = track else {
+            return body;
+        };
+        let time = |seconds: f64| {
+            div()
+                .flex_none()
+                .text_size(ui::code_rems(12.))
+                .font_family(ui::mono())
+                .text_color(ui::faint())
+                .child(clock(seconds))
+        };
+        body.when(track.duration > 0., |d| {
+            d.child(
+                h_flex()
+                    .gap_2()
+                    .child(time(track.position))
                     .child(
                         div().flex_1().child(
-                            Slider::new(&self.volume)
+                            Slider::new(&self.progress)
                                 .horizontal()
-                                .accessibility_label(language::text(cx, "music.volume_label")),
+                                .accessibility_label(language::text(cx, "music.youtube.progress")),
                         ),
+                    )
+                    .child(time(track.duration)),
+            )
+        })
+        .child(
+            h_flex()
+                .gap_1()
+                .child(
+                    ActionButton::new("music-back")
+                        .ghost()
+                        .small()
+                        .label(language::text(cx, "music.youtube.back"))
+                        .tooltip(language::text(cx, "music.youtube.back_tip"))
+                        .on_click(cx.listener(|this, _, _, cx| this.skip(-10, cx))),
+                )
+                .child(self.render_toggle(playing, cx))
+                .child(
+                    ActionButton::new("music-forward")
+                        .ghost()
+                        .small()
+                        .label(language::text(cx, "music.youtube.forward"))
+                        .tooltip(language::text(cx, "music.youtube.forward_tip"))
+                        .on_click(cx.listener(|this, _, _, cx| this.skip(10, cx))),
+                )
+                .child(
+                    ActionButton::new("music-youtube-next")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::SkipForward))
+                        .tooltip(language::text(cx, "music.youtube.next_tip"))
+                        .disabled(!track.has_next())
+                        .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+                )
+                .child(self.render_volume(cx)),
+        )
+    }
+
+    fn render_query(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_1p5()
+            .child(
+                ui::field()
+                    .child(
+                        Icon::new(IconName::Search)
+                            .small()
+                            .text_color(ui::faint()),
                     )
                     .child(
                         div()
-                            .w(rems(30. / 16.))
-                            .text_right()
-                            .text_size(ui::code_rems(12.))
-                            .font_family(ui::mono())
-                            .text_color(ui::faint())
-                            .child(format!("{volume:.0}%")),
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.query).appearance(false).small()),
+                    )
+                    .child(
+                        ui::key_button("music-query-send", "↵").on_click(
+                            cx.listener(|this, _, _, cx| this.submit_query(cx)),
+                        ),
                     ),
             )
+            .child(self.render_note("music.youtube.hint", cx))
     }
 
     fn render_mood(&self, cx: &mut Context<Self>) -> Div {
@@ -261,40 +374,67 @@ impl Music {
                         ),
                     ),
             )
-            .child(match (&self.job, &self.note) {
-                (Some(job), _) => h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(Spinner::new().xsmall().color(ui::accent()))
-                    .child(match job {
-                        Job::Starting => language::text(cx, "music.job.starting"),
-                        Job::Composing(mood) => format!(
-                            "{} “{mood}”…",
-                            language::text(cx, "music.job.composing.prefix")
-                        ),
-                    }),
-                (None, Some((text, ok))) => div()
-                    .text_xs()
-                    .text_color(if *ok { ui::success() } else { ui::danger() })
-                    .child(text.clone()),
-                (None, None) => div()
-                    .text_xs()
-                    .text_color(ui::faint())
-                    .child(language::text(cx, "music.mood.hint")),
-            })
+            .child(self.render_note("music.mood.hint", cx))
+    }
+
+    /// What the player is busy with, its last news, or `hint`.
+    fn render_note(&self, hint: &'static str, cx: &App) -> Div {
+        match (&self.job, &self.note) {
+            (Some(job), _) => h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(Spinner::new().xsmall().color(ui::accent()))
+                .child(match job {
+                    Job::Starting => language::text(cx, "music.job.starting"),
+                    Job::Composing(mood) => format!(
+                        "{} “{mood}”…",
+                        language::text(cx, "music.job.composing.prefix")
+                    ),
+                    Job::Finding(query) => format!(
+                        "{} “{query}”…",
+                        language::text(cx, "music.job.finding.prefix")
+                    ),
+                }),
+            (None, Some((text, ok))) => div()
+                .text_xs()
+                .text_color(if *ok { ui::success() } else { ui::danger() })
+                .child(text.clone()),
+            (None, None) => div()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(language::text(cx, hint)),
+        }
+    }
+
+    /// The switch between the two players.
+    fn render_source(&self, cx: &mut Context<Self>) -> Div {
+        const SOURCES: [Source; 2] = [Source::Gentle, Source::YouTube];
+        ui::segmented(
+            "music-source",
+            &["Gentle", "YouTube"],
+            SOURCES.iter().position(|source| *source == self.source),
+            cx.listener(|this, index: &usize, _, cx| this.set_source(SOURCES[*index], cx)),
+        )
     }
 }
 
 impl Render for Music {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+        let body = v_flex()
             .w_full()
             .p_3()
             .gap_3()
             .child(self.render_header(cx))
-            .child(self.render_now(cx))
-            .child(self.render_mood(cx))
+            .child(self.render_source(cx));
+        match self.source {
+            Source::Gentle => body
+                .child(self.render_now(cx))
+                .child(self.render_mood(cx)),
+            Source::YouTube => body
+                .child(self.render_track(cx))
+                .child(self.render_query(cx)),
+        }
     }
 }
 

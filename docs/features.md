@@ -716,6 +716,8 @@ Gentle Shell's `/gentle:music` player, gentle-stream, in the title bar: endless 
 
 The ♪ button opens a small player: the piece and its key and tempo, a live rose spectrum, play/pause, next piece, volume, and a mood field ("rainy night in a small café", any language) that recomposes the music at the next bar. A mood is one call to Gentle Shell's default model (its tokens and cost show after). The music keeps playing with the player closed; quitting the app stops music the app started. macOS and Linux.
 
+The **Gentle / YouTube** switch at the top turns it into a YouTube player: paste a link or type a search (the first ten results are queued), then play/pause, seek, ±10 s and next; `/gentle:music youtube <search>` does the same. It needs [mpv](https://mpv.io) and [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the PATH; the app does not install them. Only one of the two players is ever heard: starting one pauses the other. Stop, or quitting the app, ends mpv.
+
 </details>
 
 ---

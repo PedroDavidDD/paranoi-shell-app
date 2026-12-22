@@ -87,3 +87,4 @@ pub mod web;
 pub mod web_browsers;
 pub mod workspace_commands;
 pub mod workspaces;
+pub mod youtube;

@@ -4,25 +4,32 @@
 //! you hear, play/pause, next, volume and a mood field ("rainy night in a
 //! small café") that recomposes the music at the next bar.
 //!
-//! Every control is one `gentle-stream ctl <action> --json` process
+//! Every gentle-stream control is one `gentle-stream ctl <action> --json` process
 //! ([`client`]): `start` attaches to or starts the player, `status` polls it,
 //! `volume` and `mood` steer it, `toggle`/`next`/`stop` control it. Starting
 //! and reading a mood are gentle-stream's own job (its `start` may open
 //! audio, its `mood` may invoke Gentle Shell's model), so the app never
 //! re-implements startup or the model prompt.
 //!
+//! A switch turns it into a YouTube player ([`youtube`]): mpv plays what
+//! yt-dlp finds for a link or a search. Only one of the two is ever heard:
+//! whatever starts one silences the other first ([`exclusively`]).
+//!
 //! Cheap when idle: the state is polled every few seconds (to follow a player
 //! started elsewhere); the popover polls a little faster while it is open.
 
 pub mod client;
 mod view;
+mod youtube;
 
 pub use view::title_button;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gentle_core::music::MusicState;
+use gentle_core::youtube::Playback;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
@@ -77,11 +84,88 @@ fn run_request(
     }
 }
 
+/// Held while one player starts, so two starts can't overlap.
+static HANDOFF: Mutex<()> = Mutex::new(());
+
+/// Run `play` once `silence` has quieted the other player, and only then.
+fn exclusively<T, E>(
+    silence: impl FnOnce() -> Result<(), E>,
+    play: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let _handoff = HANDOFF.lock().unwrap_or_else(PoisonError::into_inner);
+    silence()?;
+    play()
+}
+
+/// Pause gentle-stream, if it runs.
+fn silence_gentle() -> Result<(), Failure> {
+    run_request("pause", None, None, CONTROL_TIMEOUT)
+        .map(drop)
+        .map_err(Failure::Gentle)
+}
+
+/// A gentle-stream request that makes it play: YouTube goes quiet first.
+fn play_gentle(action: &str, timeout: Duration) -> Result<Option<MusicState>, String> {
+    exclusively(
+        || {
+            youtube::silence();
+            Ok(())
+        },
+        || run_request(action, None, None, timeout),
+    )
+}
+
+/// What both players are doing. Should both play (gentle-stream started from
+/// a terminal meanwhile), the one that isn't `source` is paused.
+fn poll(source: Source) -> (Result<Option<MusicState>, String>, Option<Playback>) {
+    let gentle = run_request("status", None, None, CONTROL_TIMEOUT);
+    let track = youtube::playback();
+    let both = matches!(&gentle, Ok(Some(state)) if state.playing)
+        && track.as_ref().is_some_and(|track| track.playing);
+    if !both {
+        return (gentle, track);
+    }
+    match source {
+        Source::Gentle => (gentle, youtube::set_paused(true).ok().flatten()),
+        Source::YouTube => (run_request("pause", None, None, CONTROL_TIMEOUT), track),
+    }
+}
+
+/// Which player the controls drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Gentle,
+    YouTube,
+}
+
+/// Why YouTube didn't play.
+enum Failure {
+    /// gentle-stream couldn't be paused, so YouTube stayed quiet.
+    Gentle(String),
+    YouTube(youtube::Error),
+}
+
+impl Failure {
+    /// What to tell the user; `None` when they stopped it themselves.
+    fn text(self, cx: &App) -> Option<String> {
+        use youtube::Error;
+        Some(match self {
+            Self::Gentle(error) => error,
+            Self::YouTube(Error::Missing) => language::text(cx, "music.youtube.missing"),
+            Self::YouTube(Error::Unavailable) => language::text(cx, "music.youtube.unavailable"),
+            Self::YouTube(Error::NotFound) => language::text(cx, "music.youtube.not_found"),
+            Self::YouTube(Error::Stopped) => return None,
+        })
+    }
+}
+
 /// What the player is busy with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     Starting,
     Composing(String),
+    /// yt-dlp is looking for this.
+    Finding(String),
 }
 
 /// The title-bar button's look changed (installed, playing, paused).
@@ -89,14 +173,23 @@ pub struct MusicChanged;
 
 pub struct Music {
     status: Option<MusicStatus>,
-    /// `None`: nothing is playing.
+    source: Source,
+    /// `None`: gentle-stream isn't running.
     state: Option<MusicState>,
+    /// `None`: YouTube has nothing to play.
+    track: Option<Playback>,
     job: Option<Job>,
     /// The last mood's result or the last error: text and whether it went well.
     note: Option<(String, bool)>,
     /// The player is open: poll faster.
     watching: bool,
     mood: Entity<InputState>,
+    /// The YouTube link or search.
+    query: Entity<InputState>,
+    /// Where the YouTube piece is, 0–100.
+    progress: Entity<SliderState>,
+    /// The user is dragging the progress: the player doesn't move it.
+    seeking: bool,
     volume: Entity<SliderState>,
     /// The user is dragging the volume: the player's value doesn't move it.
     sliding: bool,
@@ -112,7 +205,7 @@ pub struct Music {
     _poll: Task<()>,
     _job: Task<()>,
     _status: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<MusicChanged> for Music {}
@@ -122,6 +215,11 @@ impl Music {
         let mood = cx.new(|cx| {
             InputState::new(window, cx).placeholder(language::text(cx, "music.mood.placeholder"))
         });
+        let query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "music.youtube.placeholder"))
+        });
+        let progress = cx.new(|_| SliderState::new().min(0.).max(100.).step(0.1));
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -144,8 +242,21 @@ impl Music {
                 let percent = value.round().clamp(0., 100.) as u32;
                 this.set_volume(percent, cx);
             }),
-            // A language chosen later: the mood field keeps the prompt it was
-            // made with until it is given the new one (this view is made once
+            cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit_query(cx);
+                }
+            }),
+            cx.subscribe(&progress, |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => this.seeking = true,
+                SliderEvent::Release(value) => {
+                    let percent = value.start();
+                    this.seeking = false;
+                    this.send_youtube(move || youtube::seek_percent(percent), cx);
+                }
+            }),
+            // A language chosen later: the fields keep the prompt they were
+            // made with until they are given the new one (this view is made once
             // with the workspace).
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
                 this.refresh_placeholder(window, cx)
@@ -153,11 +264,16 @@ impl Music {
         ];
         let mut this = Self {
             status: None,
+            source: Source::Gentle,
             state: None,
+            track: None,
             job: None,
             note: None,
             watching: false,
             mood,
+            query,
+            progress,
+            seeking: false,
             volume,
             sliding: false,
             volume_in_flight: false,
@@ -173,24 +289,32 @@ impl Music {
             loop {
                 // Nobody looks at a window in the background: check back
                 // without asking the player.
-                let Ok((wait, poll)) = this.update_in(cx, |this, window, _| {
+                let Ok((wait, asks)) = this.update_in(cx, |this, window, _| {
                     if window.is_window_active() {
                         this.next_poll()
                     } else {
-                        (INACTIVE_POLL, None)
+                        (INACTIVE_POLL, false)
                     }
                 }) else {
                     return;
                 };
                 cx.background_executor().timer(wait).await;
                 crate::shared::diagnostics::tick();
-                let Some(action) = poll else { continue };
-                let result = cx
+                if !asks {
+                    continue;
+                }
+                let Ok(source) = this.update(cx, |this, _| this.source) else {
+                    return;
+                };
+                let (result, track) = cx
                     .background_executor()
-                    .spawn(async move { run_request(action, None, None, CONTROL_TIMEOUT) })
+                    .spawn(async move { poll(source) })
                     .await;
                 if this
-                    .update_in(cx, |this, window, cx| this.apply(result, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.apply(result, window, cx);
+                        this.apply_track(track, window, cx);
+                    })
                     .is_err()
                 {
                     return;
@@ -201,11 +325,15 @@ impl Music {
         this
     }
 
-    /// A language chosen later: the mood field keeps the prompt it was made
-    /// with until it is given the new one.
+    /// A language chosen later: the fields keep the prompt they were made
+    /// with until they are given the new one.
     fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = language::text(cx, "music.mood.placeholder");
         self.mood.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        let placeholder = language::text(cx, "music.youtube.placeholder");
+        self.query.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx)
         });
         cx.notify();
@@ -236,6 +364,7 @@ impl Music {
 
     pub fn playing(&self) -> bool {
         self.state.as_ref().is_some_and(|s| s.playing)
+            || self.track.as_ref().is_some_and(|t| t.playing)
     }
 
     pub fn is_open(&self) -> bool {
@@ -255,29 +384,58 @@ impl Music {
 
     /// Use the existing ctl client and mood workflow, never a chat prompt.
     pub fn run_command(&mut self, args: &str, cx: &mut Context<Self>) {
-        match args.trim() {
+        let args = args.trim();
+        if let Some(query) = args.strip_prefix("youtube")
+            && (query.is_empty() || query.starts_with(char::is_whitespace))
+        {
+            self.set_source(Source::YouTube, cx);
+            self.play_query(query.trim().to_string(), cx);
+            return;
+        }
+        match args {
             "" | "status" => self.send_status(cx),
             "next" => self.next(cx),
             "stop" => self.stop(cx),
-            "play" => self.send("play", None, None, CONTROL_TIMEOUT, cx),
-            "pause" => self.send("pause", None, None, CONTROL_TIMEOUT, cx),
-            mood => self.set_mood(mood.to_string(), cx),
+            "play" => self.set_playing(true, cx),
+            "pause" => self.set_playing(false, cx),
+            mood => {
+                self.set_source(Source::Gentle, cx);
+                self.set_mood(mood.to_string(), cx);
+            }
         }
     }
 
-    fn next_poll(&self) -> (Duration, Option<&'static str>) {
+    /// Change the player the controls drive. The one left behind goes quiet.
+    fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        if self.source == source {
+            return;
+        }
+        self.source = source;
+        self.note = None;
+        self.volume_pending = None;
+        match source {
+            Source::YouTube => self.send("pause", None, None, CONTROL_TIMEOUT, cx),
+            // Still looking for a piece: don't let it start later.
+            Source::Gentle if matches!(self.job, Some(Job::Finding(_))) => self.stop_youtube(cx),
+            Source::Gentle => self.send_youtube(|| youtube::set_paused(true), cx),
+        }
+        cx.notify();
+    }
+
+    /// How long until the next poll, and whether it asks the players.
+    fn next_poll(&self) -> (Duration, bool) {
         if !self.available() {
-            return (Duration::from_secs(5), None);
+            return (Duration::from_secs(5), false);
         }
         let wait = if self.watching {
             Duration::from_secs(1)
-        } else if self.state.is_some() {
+        } else if self.state.is_some() || self.track.is_some() {
             Duration::from_millis(1500)
         } else {
             // A player started elsewhere (`/gentle:music` in a terminal) shows up.
             Duration::from_secs(4)
         };
-        (wait, Some("status"))
+        (wait, true)
     }
 
     fn apply(
@@ -290,16 +448,8 @@ impl Music {
         let mut changed = false;
         match result {
             Ok(Some(state)) => {
-                let volume = (state.volume * 100.).round();
-                let slider = self.volume.read(cx).value().start();
-                let settling = self.volume_in_flight
-                    || self.volume_pending.is_some()
-                    || self
-                        .volume_touched
-                        .is_some_and(|at| at.elapsed() < VOLUME_SETTLE);
-                if !self.sliding && !settling && (slider - volume).abs() >= 1. {
-                    self.volume
-                        .update(cx, |s, cx| s.set_value(volume, window, cx));
+                if self.source == Source::Gentle {
+                    self.show_volume((state.volume * 100.).round(), window, cx);
                 }
                 changed |= self.state.as_ref() != Some(&state);
                 self.state = Some(state);
@@ -328,8 +478,126 @@ impl Music {
         }
     }
 
-    /// A control (`toggle`, `next`, `stop`, `volume`), answered with the new
-    /// state.
+    /// Move the volume slider to the player's value, unless the user is
+    /// setting another.
+    fn show_volume(&mut self, volume: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let slider = self.volume.read(cx).value().start();
+        let settling = self.volume_in_flight
+            || self.volume_pending.is_some()
+            || self
+                .volume_touched
+                .is_some_and(|at| at.elapsed() < VOLUME_SETTLE);
+        if !self.sliding && !settling && (slider - volume).abs() >= 1. {
+            self.volume
+                .update(cx, |s, cx| s.set_value(volume, window, cx));
+        }
+    }
+
+    fn apply_track(
+        &mut self,
+        track: Option<Playback>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.track == track {
+            return;
+        }
+        let was_playing = self.playing();
+        if let Some(track) = &track {
+            if self.source == Source::YouTube {
+                self.show_volume(track.volume.round() as f32, window, cx);
+            }
+            if !self.seeking {
+                let percent = track.percent() as f32;
+                self.progress
+                    .update(cx, |s, cx| s.set_value(percent, window, cx));
+            }
+        }
+        self.track = track;
+        if was_playing != self.playing() {
+            cx.emit(MusicChanged);
+        }
+        cx.notify();
+    }
+
+    /// A YouTube control, answered with the new state.
+    fn send_youtube(
+        &mut self,
+        control: impl FnOnce() -> Result<Option<Playback>, youtube::Error> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let track = cx
+                .background_executor()
+                .spawn(async move { control().ok().flatten() })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.apply_track(track, window, cx));
+        })
+        .detach();
+    }
+
+    fn stop_youtube(&mut self, cx: &mut Context<Self>) {
+        youtube::cancel();
+        self.send_youtube(
+            || {
+                youtube::quit();
+                Ok(None)
+            },
+            cx,
+        );
+    }
+
+    /// Play what the YouTube field says.
+    fn submit_query(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().to_string();
+        self.play_query(query, cx);
+    }
+
+    /// Play a YouTube link, or what searching for `query` finds.
+    fn play_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query.trim().is_empty() || self.job.is_some() {
+            return;
+        }
+        let Some(target) = gentle_core::youtube::target(&query) else {
+            self.note = Some((language::text(cx, "music.youtube.not_a_link"), false));
+            cx.notify();
+            return;
+        };
+        let volume = self.volume.read(cx).value().start().round() as u32;
+        let ticket = youtube::ticket();
+        self.job = Some(Job::Finding(query.trim().to_string()));
+        self.note = None;
+        cx.notify();
+        self._job = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    exclusively(silence_gentle, || {
+                        youtube::load(&target, volume, &ticket).map_err(Failure::YouTube)
+                    })?;
+                    youtube::wait_loaded().map_err(Failure::YouTube)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.job = None;
+                match result {
+                    Ok(track) => this.apply_track(track, window, cx),
+                    Err(failure) => {
+                        this.note = failure.text(cx).map(|text| (text, false));
+                        this.apply_track(None, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn skip(&mut self, seconds: i32, cx: &mut Context<Self>) {
+        self.send_youtube(move || youtube::skip(seconds), cx);
+    }
+
+    /// A gentle-stream control (`pause`, `next`, `stop`), answered with the
+    /// new state.
     fn send(
         &mut self,
         action: &'static str,
@@ -367,6 +635,22 @@ impl Music {
             return;
         };
         self.volume_in_flight = true;
+        if self.source == Source::YouTube {
+            cx.spawn(async move |this, cx| {
+                let track = cx
+                    .background_executor()
+                    .spawn(async move { youtube::set_volume(percent).ok().flatten() })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.volume_in_flight = false;
+                    this.volume_touched = Some(Instant::now());
+                    this.apply_track(track, window, cx);
+                    this.flush_volume(cx);
+                });
+            })
+            .detach();
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let value = percent.to_string();
             let result = cx
@@ -392,17 +676,63 @@ impl Music {
     }
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.send("toggle", None, None, CONTROL_TIMEOUT, cx);
+        let playing = match self.source {
+            Source::Gentle => self.state.as_ref().is_some_and(|s| s.playing),
+            Source::YouTube => self.track.as_ref().is_some_and(|t| t.playing),
+        };
+        self.set_playing(!playing, cx);
+    }
+
+    fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        match (self.source, playing) {
+            (Source::Gentle, false) => self.send("pause", None, None, CONTROL_TIMEOUT, cx),
+            (Source::YouTube, false) => self.send_youtube(|| youtube::set_paused(true), cx),
+            (Source::Gentle, true) => {
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async { play_gentle("play", CONTROL_TIMEOUT) })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| this.apply(result, window, cx));
+                })
+                .detach();
+            }
+            (Source::YouTube, true) => {
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async {
+                            exclusively(silence_gentle, || {
+                                youtube::set_paused(false).map_err(Failure::YouTube)
+                            })
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| match result {
+                        Ok(track) => this.apply_track(track, window, cx),
+                        Err(failure) => {
+                            this.note = failure.text(cx).map(|text| (text, false));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     pub fn next(&mut self, cx: &mut Context<Self>) {
-        self.send("next", None, None, CONTROL_TIMEOUT, cx);
+        match self.source {
+            Source::Gentle => self.send("next", None, None, CONTROL_TIMEOUT, cx),
+            Source::YouTube => self.send_youtube(youtube::next, cx),
+        }
     }
 
     /// The app is quitting: stop the music it started, even before a poll
     /// saw it play. A player started elsewhere (`/gentle:music` in a
-    /// terminal) keeps playing. Blocking, but one bounded request.
+    /// terminal) keeps playing. Blocking, but bounded requests.
     pub fn shutdown(&self) {
+        youtube::cancel();
+        youtube::quit();
         if self.started_here {
             let _ = run_request("stop", None, None, CONTROL_TIMEOUT);
         }
@@ -410,7 +740,10 @@ impl Music {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.note = None;
-        self.send("stop", None, None, CONTROL_TIMEOUT, cx);
+        match self.source {
+            Source::Gentle => self.send("stop", None, None, CONTROL_TIMEOUT, cx),
+            Source::YouTube => self.stop_youtube(cx),
+        }
     }
 
     /// Send what the mood field says, and clear it.
@@ -481,12 +814,18 @@ impl Music {
                 .spawn(async move {
                     let mut last: Result<Option<MusicState>, String> = Ok(None);
                     for request in requests {
-                        last = run_request(
-                            request.action,
-                            request.value.as_deref(),
-                            request.shell.as_deref(),
-                            request.timeout,
-                        );
+                        // `mood` recomposes what plays; only `start` makes
+                        // a sound where there was none.
+                        last = if request.action == "start" {
+                            play_gentle(request.action, request.timeout)
+                        } else {
+                            run_request(
+                                request.action,
+                                request.value.as_deref(),
+                                request.shell.as_deref(),
+                                request.timeout,
+                            )
+                        };
                         if last.is_err() {
                             break;
                         }
@@ -513,5 +852,37 @@ impl Music {
                 cx.notify();
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn the_other_player_goes_quiet_before_one_plays() {
+        let steps = RefCell::new(Vec::new());
+        let played = exclusively(
+            || {
+                steps.borrow_mut().push("silence");
+                Ok::<_, ()>(())
+            },
+            || {
+                steps.borrow_mut().push("play");
+                Ok(1)
+            },
+        );
+        assert_eq!(played, Ok(1));
+        assert_eq!(*steps.borrow(), ["silence", "play"]);
+    }
+
+    #[test]
+    fn nothing_plays_when_the_other_player_cannot_be_silenced() {
+        let played = exclusively(
+            || Err("still playing"),
+            || -> Result<(), _> { panic!("both would play") },
+        );
+        assert_eq!(played, Err("still playing"));
     }
 }

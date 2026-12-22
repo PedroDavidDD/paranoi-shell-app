@@ -21,8 +21,8 @@ S7. Preserve the existing Paranoi/Gentle design system and localized UI conventi
 
 ## Tasks
 
-- T1 — S2-S5 — inline — in progress — implement a local mpv JSON-IPC controller using yt-dlp, including exclusive-mode handoff and focused tests; commit pending.
-- T2 — S4,S7 — inline — pending — add a mode switch inside the existing Music popover and localized controls; commit pending.
+- T1 — S2-S5 — inline — written, not compiled — implement a local mpv JSON-IPC controller using yt-dlp, including exclusive-mode handoff and focused tests; commit pending.
+- T2 — S4,S7 — inline — written, not compiled — add a mode switch inside the existing Music popover and localized controls; commit pending.
 - T3 — S1-S7 — inline — pending — install runtime tools, run checks, package via CI, and test in an isolated app; commit/push pending explicit remote credential authorization.
 
 ## Log
@@ -34,3 +34,13 @@ Decision: use a mode switch inside the existing Music popover. This is faster an
 Risks: item 5 (new runtime dependencies: mpv and yt-dlp) and item 4 (exclusive-mode ordering). Independent verification is required after the change's own checks.
 
 Next: define and test the mpv command/IPC contract before UI code.
+
+L2 (2026-12-22). "si no hay problema avanza tambien el oyutube rapido"
+
+T1/T2 written: `crates/core/src/youtube.rs` (targets, IPC lines, state), `features/music/youtube.rs` (mpv process and IPC), switch, seek bar, ±10 s, next (disabled at the end of the queue), locales and docs. Exclusivity: `exclusively` pauses the other player before either starts, and the poll pauses the inactive one if both are heard. Stop cancels a search in progress.
+
+Evidence: locale check passes. No Rust toolchain here, so compile, clippy, fmt and tests are pending in CI. Not run against a real mpv or YouTube: mpv and yt-dlp are not installed.
+
+Known limit: if the app crashes, mpv keeps playing until it is closed by hand.
+
+Next: authorized push, CI, install mpv and yt-dlp, test in an isolated app, independent verification of items 4 and 5.
