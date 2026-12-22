@@ -216,8 +216,7 @@ impl Music {
             InputState::new(window, cx).placeholder(language::text(cx, "music.mood.placeholder"))
         });
         let query = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(language::text(cx, "music.youtube.placeholder"))
+            InputState::new(window, cx).placeholder(language::text(cx, "music.youtube.placeholder"))
         });
         let progress = cx.new(|_| SliderState::new().min(0.).max(100.).step(0.1));
         let volume = cx.new(|_| {
@@ -857,7 +856,8 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: it brings gpui's own `test` attribute along.
+    use super::exclusively;
     use std::cell::RefCell;
 
     #[test]

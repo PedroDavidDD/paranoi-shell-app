@@ -265,9 +265,7 @@ impl Music {
     fn render_track(&self, cx: &mut Context<Self>) -> Div {
         let track = self.track.as_ref().filter(|track| !track.loading);
         let playing = track.is_some_and(|track| track.playing);
-        let body = v_flex()
-            .gap_3()
-            .child(self.render_equalizer(playing, cx));
+        let body = v_flex().gap_3().child(self.render_equalizer(playing, cx));
         let Some(track) = track else {
             return body;
         };
@@ -332,11 +330,7 @@ impl Music {
             .gap_1p5()
             .child(
                 ui::field()
-                    .child(
-                        Icon::new(IconName::Search)
-                            .small()
-                            .text_color(ui::faint()),
-                    )
+                    .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                     .child(
                         div()
                             .flex_1()
@@ -344,9 +338,8 @@ impl Music {
                             .child(Input::new(&self.query).appearance(false).small()),
                     )
                     .child(
-                        ui::key_button("music-query-send", "↵").on_click(
-                            cx.listener(|this, _, _, cx| this.submit_query(cx)),
-                        ),
+                        ui::key_button("music-query-send", "↵")
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_query(cx))),
                     ),
             )
             .child(self.render_note("music.youtube.hint", cx))
@@ -428,9 +421,7 @@ impl Render for Music {
             .child(self.render_header(cx))
             .child(self.render_source(cx));
         match self.source {
-            Source::Gentle => body
-                .child(self.render_now(cx))
-                .child(self.render_mood(cx)),
+            Source::Gentle => body.child(self.render_now(cx)).child(self.render_mood(cx)),
             Source::YouTube => body
                 .child(self.render_track(cx))
                 .child(self.render_query(cx)),
