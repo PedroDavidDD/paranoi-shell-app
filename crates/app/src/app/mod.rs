@@ -184,12 +184,12 @@ pub fn run(
             window_min_size: Some(size(px(720.), px(480.))),
             window_background: crate::shared::themes::window_background(),
             titlebar: Some(TitlebarOptions {
-                title: Some("Gentle Shell".into()),
+                title: Some("Paranoi Shell".into()),
                 appears_transparent: true,
                 // Centered in the 36 px title bar (workspace.rs).
                 traffic_light_position: Some(point(px(14.), px(11.))),
             }),
-            app_id: Some("dev.gentle-shell.gpui".into()),
+            app_id: Some("dev.paranoi-shell.app".into()),
             inactive_frame_interval: Some(INACTIVE_FRAME),
             #[cfg(target_os = "linux")]
             icon: crate::platform::icons::window_icon(),

@@ -1,5 +1,5 @@
 ; Windows installer for Gentle Shell (Inno Setup 6). Per-user: no admin rights,
-; installs into %LOCALAPPDATA%\Programs\Gentle Shell, so the in-app updater can
+; installs into %LOCALAPPDATA%\Programs\Paranoi Shell, so the in-app updater can
 ; replace the exe there. Built by the Release workflow:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<path to gentle-shell-gpui.exe>
 ;        /DServerExe=<path to gentle-shell-server.exe>
@@ -12,23 +12,23 @@
 
 [Setup]
 ; Never change: Windows matches upgrades and the uninstaller by this id.
-AppId={{EA8317C7-3FC6-4F38-B4D6-C32357A71260}
-AppName=Gentle Shell
+AppId={{7B1F0C52-9D3E-4E0B-A6C4-5F2D8E913A47}
+AppName=Paranoi Shell
 AppVersion={#AppVersion}
-AppVerName=Gentle Shell {#AppVersion}
-AppPublisher=Ismael Osuna
-AppPublisherURL=https://github.com/Gentleman-Programming/gentle-shell-gpui
-AppSupportURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/issues
-AppUpdatesURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/releases
+AppVerName=Paranoi Shell {#AppVersion}
+AppPublisher=PedroDavidDD
+AppPublisherURL=https://github.com/PedroDavidDD/paranoi-shell-app
+AppSupportURL=https://github.com/PedroDavidDD/paranoi-shell-app/issues
+AppUpdatesURL=https://github.com/PedroDavidDD/paranoi-shell-app/releases
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Gentle Shell
+DefaultDirName={localappdata}\Programs\Paranoi Shell
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#OutputDir}
-OutputBaseFilename=gentle-shell-gpui-{#AppVersion}-windows-x86_64-setup
+OutputBaseFilename=paranoi-shell-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\gentle-shell-gpui.exe
-UninstallDisplayName=Gentle Shell
+UninstallDisplayName=Paranoi Shell
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
@@ -37,8 +37,6 @@ SolidCompression=yes
 ; Close a running Gentle Shell before replacing it, and start it again after.
 CloseApplications=yes
 RestartApplications=yes
-; `gsd` goes on the user PATH: tell running programs the environment changed.
-ChangesEnvironment=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -49,15 +47,13 @@ Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; still running is stopped first (a running exe can't be overwritten); its
 ; sessions come back when the app starts it again.
 Source: "{#ServerExe}"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: StopServer
-; `gsd`: open Gentle Shell from any terminal folder (see crates/app/src/platform/gsd.rs).
-Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"
-Name: "{autodesktop}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Paranoi Shell"; Filename: "{app}\gentle-shell-gpui.exe"
+Name: "{autodesktop}\Paranoi Shell"; Filename: "{app}\gentle-shell-gpui.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\gentle-shell-gpui.exe"; Description: "{cm:LaunchProgram,Gentle Shell}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\gentle-shell-gpui.exe"; Description: "{cm:LaunchProgram,Paranoi Shell}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.
@@ -66,10 +62,6 @@ Type: files; Name: "{app}\gentle-shell-server.exe.old"
 
 [UninstallRun]
 Filename: "{app}\gentle-shell-server.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopServer"
-
-[Registry]
-; Append {app}\bin to the user PATH once; the uninstaller takes it out again.
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}\bin"; Check: NeedsAddPath(ExpandConstant('{app}\bin'))
 
 [Code]
 procedure StopServer;
@@ -80,37 +72,4 @@ begin
   Server := ExpandConstant('{app}\gentle-shell-server.exe');
   if FileExists(Server) then
     Exec(Server, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-end;
-
-function PathHasEntry(Path, Entry: string): Boolean;
-begin
-  Result := Pos(';' + Uppercase(Entry) + ';', ';' + Uppercase(Path) + ';') > 0;
-end;
-
-function NeedsAddPath(Entry: string): Boolean;
-var
-  Path: string;
-begin
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
-    Path := '';
-  Result := not PathHasEntry(Path, Entry);
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Path, Entry: string;
-  P: Integer;
-begin
-  if CurUninstallStep <> usUninstall then
-    exit;
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
-    exit;
-  Entry := ExpandConstant('{app}\bin');
-  Path := ';' + Path + ';';
-  P := Pos(';' + Uppercase(Entry) + ';', Uppercase(Path));
-  if P = 0 then
-    exit;
-  Delete(Path, P, Length(Entry) + 1);
-  Path := Copy(Path, 2, Length(Path) - 2);
-  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
 end;
