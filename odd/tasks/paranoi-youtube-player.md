@@ -19,11 +19,18 @@ S6. Keep the change in an independent Conventional Commit so it can be rolled ba
 
 S7. Preserve the existing Paranoi/Gentle design system and localized UI conventions.
 
+S8. Remove the square stop button (`[]`) only in YouTube mode (keep it in Gentle mode) and place the YouTube playlist/history toggle button in its spot; clicking the YouTube header title also toggles the list.
+
+S9. Provide a persisted numbered YouTube playlist/history starting by default with `a little faster by tomorrow` and `廻廻奇譚 - Eve MV(Live Film ver)`, highlighting the currently playing track in the primary accent color, with `.txt` import/export and item removal.
+
+S10. Resolve each search to its best single match (`ytsearch1`), advance automatically to the next track in the list when one finishes, and make `Next` advance through the list and disable on the last track (no cache; resolve with `yt-dlp` on each change).
+
 ## Tasks
 
 - T1 — S2-S5 — inline — compiled, `153976eb`, tests pending in CI — implement a local mpv JSON-IPC controller using yt-dlp, including exclusive-mode handoff and focused tests; commit pending.
 - T2 — S4,S7 — inline — compiled, `153976eb`, not seen running — add a mode switch inside the existing Music popover and localized controls; commit pending.
-- T3 — S1-S7 — inline — in progress (pushed; mpv 0.42.0 and yt-dlp 2026.12.12 installed) — install runtime tools, run checks, package via CI, and test in an isolated app; commit/push pending explicit remote credential authorization.
+- T3 — S1-S7 — inline — verified in CI `51165628107` (`fe58b601`) and tested by user in installed app — install runtime tools, run checks, package via CI, and test in an isolated app.
+- T4 — S8-S10 — inline — committed locally (`bfe944c8`), awaiting authorized push & CI — add YouTube numbered playlist/history (with 2 defaults, `.txt` import/export, primary-color active row), replace square stop button in YouTube mode with list toggle (+ clickable title), auto-advance on track finish, and disable Next on last track.
 
 ## Log
 
@@ -50,3 +57,10 @@ Next: authorized push, CI, install mpv and yt-dlp, test in an isolated app, inde
 Evidence: the same mpv flags and IPC commands, sent by a script at volume 0, found 10 results in 8 s; pause, +10 s, seek to 50% and next worked; a bad link went back to idle; quit left no process.
 
 Next: read run 51165628107; the user tries the app (exclusivity, seek, stop during a search); independent verification.
+
+L3 (2026-12-22). "ok veo qeu funciona pero no veo la lsita o hisotrail  o como funciaon eso porque aplasto para \"next result\" y no sale nad se vuevle a buscar y reproducir de 0.  pero no debeir si no hay mas musicas. admea,s la lista o hisotrial de  de musicas no salen: EL defecto quiero a little faster by tomorrow y 廻廻奇譚 - Eve MV(Live Film ver) . Al selecionar el nombre del titulo  y el boton de \"[]\" cuadrado quitalo porque no tiene funcionalidad util"
+
+L4 (2026-12-22). User clarifications:
+- Remove `[]` stop button only in YouTube mode (keep it in Gentle) and place the playlist/history button in that spot; clicking the header title also toggles the list.
+- Numbered playlist with default songs (`a little faster by tomorrow`, `廻廻奇譚 - Eve MV(Live Film ver)`), active track highlighted in primary color, `.txt` import/export, auto-advance when a song finishes, and `Next` advances through the list and disables on the last song.
+- Cache preference: "Sin caché: resuelve con yt-dlp en cada cambio (~3-5s por canción, pero más simple)".
