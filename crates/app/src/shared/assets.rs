@@ -107,6 +107,7 @@ gpui_kit::assets::icon_assets!(
         Power,
         // The music player.
         Music,
+        SkipBack,
         SkipForward,
         Volume2,
         // Composer voice dictation: the recording stop glyph.

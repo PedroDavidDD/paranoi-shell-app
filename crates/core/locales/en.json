@@ -2788,6 +2788,7 @@
   "music.youtube.back_tip": "Back 10 seconds",
   "music.youtube.forward": "+10 s",
   "music.youtube.forward_tip": "Forward 10 seconds",
+  "music.youtube.prev_tip": "Previous track",
   "music.youtube.next_tip": "Next track",
   "music.youtube.list_tip": "Playlist & history",
   "music.youtube.list_title": "Playlist",

@@ -99,6 +99,14 @@ impl Playlist {
         self.current.and_then(|index| self.items.get(index))
     }
 
+    pub fn has_prev(&self) -> bool {
+        self.current.is_some_and(|index| index > 0)
+    }
+
+    pub fn prev_index(&self) -> Option<usize> {
+        self.current.and_then(|index| index.checked_sub(1))
+    }
+
     pub fn has_next(&self) -> bool {
         self.current.is_some_and(|index| index + 1 < self.items.len())
     }
@@ -358,11 +366,15 @@ mod tests {
     fn playlist_adds_dedupes_advances_and_stops_at_end() {
         let mut playlist = Playlist::default_list();
         assert_eq!(playlist.select(0).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[0]));
+        assert!(!playlist.has_prev());
+        assert_eq!(playlist.prev_index(), None);
         assert!(playlist.has_next());
         assert_eq!(playlist.next_index(), Some(1));
 
-        // Selecting the last track disables next.
+        // Selecting the last track disables next and enables prev.
         assert_eq!(playlist.select(1).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[1]));
+        assert!(playlist.has_prev());
+        assert_eq!(playlist.prev_index(), Some(0));
         assert!(!playlist.has_next());
         assert_eq!(playlist.next_index(), None);
 

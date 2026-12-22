@@ -64,3 +64,6 @@ L4 (2026-12-22). User clarifications:
 - Remove `[]` stop button only in YouTube mode (keep it in Gentle) and place the playlist/history button in that spot; clicking the header title also toggles the list.
 - Numbered playlist with default songs (`a little faster by tomorrow`, `廻廻奇譚 - Eve MV(Live Film ver)`), active track highlighted in primary color, `.txt` import/export, auto-advance when a song finishes, and `Next` advances through the list and disables on the last song.
 - Cache preference: "Sin caché: resuelve con yt-dlp en cada cambio (~3-5s por canción, pero más simple)".
+
+L5 (2026-12-22). "el preview  tambien agregale aentoences aora que existe el historail"
+Added Previous (`|<`, `SkipBack`) control for YouTube playlist (disabled on first track), centered transport row with full-width volume row below, and `/gentle:music prev`.

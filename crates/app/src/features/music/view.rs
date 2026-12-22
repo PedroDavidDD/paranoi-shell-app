@@ -406,11 +406,15 @@ impl Music {
     }
 
     fn render_volume(&self, cx: &App) -> Div {
+        self.render_volume_controls(true, cx)
+    }
+
+    fn render_volume_controls(&self, with_divider: bool, cx: &App) -> Div {
         let volume = self.volume.read(cx).value().start();
         h_flex()
             .flex_1()
             .gap_2()
-            .child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border()))
+            .when(with_divider, |d| d.child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border())))
             .child(Icon::new(IconName::Volume2).small().text_color(ui::faint()))
             .child(
                 div().flex_1().child(
@@ -480,7 +484,18 @@ impl Music {
         })
         .child(
             h_flex()
-                .gap_1()
+                .justify_center()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    ActionButton::new("music-youtube-prev")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::SkipBack))
+                        .tooltip(language::text(cx, "music.youtube.prev_tip"))
+                        .disabled(!self.playlist.has_prev())
+                        .on_click(cx.listener(|this, _, _, cx| this.prev(cx))),
+                )
                 .child(
                     ActionButton::new("music-back")
                         .ghost()
@@ -506,9 +521,9 @@ impl Music {
                         .tooltip(language::text(cx, "music.youtube.next_tip"))
                         .disabled(!self.playlist.has_next())
                         .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
-                )
-                .child(self.render_volume(cx)),
+                ),
         )
+        .child(self.render_volume_controls(false, cx))
     }
 
     fn render_query(&self, cx: &mut Context<Self>) -> Div {

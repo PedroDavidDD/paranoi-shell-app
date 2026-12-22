@@ -423,6 +423,7 @@ impl Music {
         }
         match args {
             "" | "status" => self.send_status(cx),
+            "prev" => self.prev(cx),
             "next" => self.next(cx),
             "stop" => self.stop(cx),
             "play" => self.set_playing(true, cx),
@@ -905,6 +906,15 @@ impl Music {
                 })
                 .detach();
             }
+        }
+    }
+
+    pub fn prev(&mut self, cx: &mut Context<Self>) {
+        if self.source != Source::YouTube {
+            return;
+        }
+        if let Some(prev_index) = self.playlist.prev_index() {
+            self.play_playlist_index(prev_index, cx);
         }
     }
 
