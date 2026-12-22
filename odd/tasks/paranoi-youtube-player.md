@@ -21,9 +21,9 @@ S7. Preserve the existing Paranoi/Gentle design system and localized UI conventi
 
 ## Tasks
 
-- T1 — S2-S5 — inline — written, not compiled — implement a local mpv JSON-IPC controller using yt-dlp, including exclusive-mode handoff and focused tests; commit pending.
-- T2 — S4,S7 — inline — written, not compiled — add a mode switch inside the existing Music popover and localized controls; commit pending.
-- T3 — S1-S7 — inline — pending — install runtime tools, run checks, package via CI, and test in an isolated app; commit/push pending explicit remote credential authorization.
+- T1 — S2-S5 — inline — compiled, `153976eb`, tests pending in CI — implement a local mpv JSON-IPC controller using yt-dlp, including exclusive-mode handoff and focused tests; commit pending.
+- T2 — S4,S7 — inline — compiled, `153976eb`, not seen running — add a mode switch inside the existing Music popover and localized controls; commit pending.
+- T3 — S1-S7 — inline — in progress (pushed; mpv 0.42.0 and yt-dlp 2026.12.12 installed) — install runtime tools, run checks, package via CI, and test in an isolated app; commit/push pending explicit remote credential authorization.
 
 ## Log
 
@@ -44,3 +44,9 @@ Evidence: locale check passes. No Rust toolchain here, so compile, clippy, fmt a
 Known limit: if the app crashes, mpv keeps playing until it is closed by hand.
 
 Next: authorized push, CI, install mpv and yt-dlp, test in an isolated app, independent verification of items 4 and 5.
+
+2026-12-22, after the push: run 51162626741 built the installer; its test job failed only because `use super::*` brought gpui's `test` attribute into a plain test module, plus formatting. Fixed in `fe58b601`, pushed; run 51165628107 was in progress.
+
+Evidence: the same mpv flags and IPC commands, sent by a script at volume 0, found 10 results in 8 s; pause, +10 s, seek to 50% and next worked; a bad link went back to idle; quit left no process.
+
+Next: read run 51165628107; the user tries the app (exclusivity, seek, stop during a search); independent verification.

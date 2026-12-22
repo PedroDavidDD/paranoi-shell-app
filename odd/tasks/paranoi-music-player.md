@@ -20,7 +20,7 @@ S6. Runtime verification must use an isolated Gentle/Paranoi Shell instance and 
 ## Tasks
 
 - T1 — S1 — inline — complete — persistent `ctl-session`; commit `e23e159` (444 Python tests passed).
-- T2 — S1 — inline — in progress — the app reuses one `ctl-session` (commit `fix(music): keep one control session open`); compile, clippy, fmt and tests pending in CI because no Rust toolchain is available locally.
+- T2 — S1 — inline — in progress — the app reuses one `ctl-session` (commit `fix(music): keep one control session open`); commit `e4f11b30`; the app compiled in CI (run 51162626741); clippy, fmt and tests pending in run 51165628107.
 - T3 — S2-S4 — inline — dropped — deferred by L6 in favor of a separate YouTube player.
 - T4 — S2-S6 — inline — dropped — deferred by L6 in favor of a separate YouTube player.
 
@@ -51,3 +51,7 @@ Evidence: installed 0261f70 exits 2 on `ctl-session`; the new session answers tw
 Risk: item 4 (shared session across threads) and item 5 (pinned player version). Independent verification pending once CI compiles.
 
 Next: authorized push of gentle-stream-windows, then of the app; read CI; update the user's player; test in an isolated app.
+
+2026-12-22, after the push: gentle-stream-windows is at `e23e159` and the app at `fe58b601`, both pushed. The user's player was reinstalled and answers `ctl-session`.
+
+Next: read run 51165628107; the user tries the installed app; independent verification (items 4 and 5).
