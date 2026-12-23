@@ -71,7 +71,9 @@ impl Playlist {
         let Ok(mut playlist) = serde_json::from_str::<Self>(raw) else {
             return Self::default_list();
         };
-        playlist.items.retain(|entry| target(&entry.query).is_some());
+        playlist
+            .items
+            .retain(|entry| target(&entry.query).is_some());
         if playlist.items.is_empty() {
             return Self::default_list();
         }
@@ -108,7 +110,8 @@ impl Playlist {
     }
 
     pub fn has_next(&self) -> bool {
-        self.current.is_some_and(|index| index + 1 < self.items.len())
+        self.current
+            .is_some_and(|index| index + 1 < self.items.len())
     }
 
     pub fn next_index(&self) -> Option<usize> {
@@ -365,21 +368,30 @@ mod tests {
     #[test]
     fn playlist_adds_dedupes_advances_and_stops_at_end() {
         let mut playlist = Playlist::default_list();
-        assert_eq!(playlist.select(0).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[0]));
+        assert_eq!(
+            playlist.select(0).map(|e| e.query.as_str()),
+            Some(DEFAULT_QUERIES[0])
+        );
         assert!(!playlist.has_prev());
         assert_eq!(playlist.prev_index(), None);
         assert!(playlist.has_next());
         assert_eq!(playlist.next_index(), Some(1));
 
         // Selecting the last track disables next and enables prev.
-        assert_eq!(playlist.select(1).map(|e| e.query.as_str()), Some(DEFAULT_QUERIES[1]));
+        assert_eq!(
+            playlist.select(1).map(|e| e.query.as_str()),
+            Some(DEFAULT_QUERIES[1])
+        );
         assert!(playlist.has_prev());
         assert_eq!(playlist.prev_index(), Some(0));
         assert!(!playlist.has_next());
         assert_eq!(playlist.next_index(), None);
 
         // Adding a duplicate selects existing entry without growing the list.
-        assert_eq!(playlist.add_or_select("  A LITTLE   FASTER BY TOMORROW "), Some(0));
+        assert_eq!(
+            playlist.add_or_select("  A LITTLE   FASTER BY TOMORROW "),
+            Some(0)
+        );
         assert_eq!(playlist.len(), 2);
 
         // Adding a new track appends and selects it.
@@ -406,7 +418,10 @@ mod tests {
     fn playlist_plain_text_and_json_round_trip() {
         let mut playlist = Playlist::default_list();
         let exported = playlist.to_plain_text();
-        assert_eq!(exported, "a little faster by tomorrow\n廻廻奇譚 - Eve MV(Live Film ver)");
+        assert_eq!(
+            exported,
+            "a little faster by tomorrow\n廻廻奇譚 - Eve MV(Live Film ver)"
+        );
 
         let added = playlist.import_plain_text(
             "# comment\n\na little faster by tomorrow\nhttps://example.com/bad\nnew song\n",
@@ -423,7 +438,10 @@ mod tests {
         assert_eq!(restored.current_index(), None);
 
         // Corrupt JSON falls back cleanly to defaults.
-        assert_eq!(Playlist::from_json_or_default("not json").len(), DEFAULT_QUERIES.len());
+        assert_eq!(
+            Playlist::from_json_or_default("not json").len(),
+            DEFAULT_QUERIES.len()
+        );
     }
 
     #[test]
