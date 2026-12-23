@@ -151,11 +151,27 @@ struct Traffic {
     first: std::sync::OnceLock<Instant>,
 }
 
+/// For a recognized Windows bundle, invoke the same Node entry point as its
+/// generated batch launcher. The resolver has already read the active version,
+/// so an RPC child need not depend on cmd.exe's batch input and path handling.
+fn rpc_command(spec: &LaunchSpec) -> std::process::Command {
+    #[cfg(windows)]
+    if let Some(bundle) = spec.bundled.as_ref().filter(|bundle| !bundle.managed) {
+        let entry = bundle.package.join("bin").join("gentle-shell.mjs");
+        if entry.is_file() {
+            let mut command = crate::command(&bundle.node);
+            command.arg(entry);
+            return command;
+        }
+    }
+    crate::command(&spec.program)
+}
+
 impl PiProcess {
     /// Spawn the backend and start the reader threads. `incoming` receives
     /// every event, UI request, stderr line and finally `Exited`.
     pub fn spawn(spec: &LaunchSpec) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
-        let mut command = crate::command(&spec.program);
+        let mut command = rpc_command(spec);
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)
@@ -664,6 +680,39 @@ fn signal(signal: &str, target: &str) -> Option<Child> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn rpc_uses_the_active_windows_bundle_entry_instead_of_cmd() {
+        let root = std::env::temp_dir().join(format!("pi-rpc-command-{}", std::process::id()));
+        let package = root.join("gentle-pi");
+        let entry = package.join("bin").join("gentle-shell.mjs");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        let program = root.join("gentle-shell.cmd");
+        let node = root.join("node.exe");
+        let mut spec = LaunchSpec {
+            program: program.clone(),
+            args: vec!["--mode".into(), "rpc".into()],
+            cwd: root.clone(),
+            env: Vec::new(),
+            launcher: program.clone(),
+            bundled: Some(BundledInstall {
+                node: node.clone(),
+                package,
+                managed: false,
+            }),
+        };
+        let command = rpc_command(&spec);
+        assert_eq!(command.get_program(), node.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [entry.as_os_str()]);
+        spec.bundled = None;
+        assert_eq!(rpc_command(&spec).get_program(), program.as_os_str());
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::remove_dir(entry.parent().unwrap()).unwrap();
+        std::fs::remove_dir(root.join("gentle-pi")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     /// A stderr line that isn't UTF-8 (a tool printing in the console's code
     /// page) is passed on and the reading goes on: stopping would close the
