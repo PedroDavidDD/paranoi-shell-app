@@ -39,6 +39,8 @@ pub struct TrackEntry {
     pub query: String,
     /// Display name: starts as `query` and updates to mpv's title once played.
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_url: Option<String>,
 }
 
 impl TrackEntry {
@@ -47,8 +49,17 @@ impl TrackEntry {
         Self {
             title: cleaned.clone(),
             query: cleaned,
+            resolved_url: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeat {
+    #[default]
+    Off,
+    List,
+    Track(String),
 }
 
 /// Persisted YouTube track list with an optional active index.
@@ -57,6 +68,8 @@ pub struct Playlist {
     pub items: Vec<TrackEntry>,
     #[serde(default)]
     pub current: Option<usize>,
+    #[serde(default)]
+    pub repeat: Repeat,
 }
 
 impl Playlist {
@@ -64,6 +77,7 @@ impl Playlist {
         Self {
             items: DEFAULT_QUERIES.into_iter().map(TrackEntry::new).collect(),
             current: None,
+            repeat: Repeat::Off,
         }
     }
 
@@ -118,6 +132,31 @@ impl Playlist {
         let index = self.current?;
         let next = index + 1;
         (next < self.items.len()).then_some(next)
+    }
+
+    pub fn automatic_next(&self) -> Option<usize> {
+        match &self.repeat {
+            Repeat::Off => self.next_index(),
+            Repeat::List => self
+                .next_index()
+                .or_else(|| (!self.is_empty()).then_some(0)),
+            Repeat::Track(query) => self
+                .items
+                .iter()
+                .position(|entry| &entry.query == query)
+                .or_else(|| self.next_index()),
+        }
+    }
+
+    pub fn remember_url(&mut self, query: &str, url: String) -> bool {
+        let Some(entry) = self.items.iter_mut().find(|entry| entry.query == query) else {
+            return false;
+        };
+        if entry.resolved_url.as_ref() == Some(&url) {
+            return false;
+        }
+        entry.resolved_url = Some(url);
+        true
     }
 
     pub fn select(&mut self, index: usize) -> Option<&TrackEntry> {
@@ -336,6 +375,31 @@ pub fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automatic_repeat_does_not_change_manual_next() {
+        let mut list = Playlist::default_list();
+        list.select(1);
+        assert_eq!(list.automatic_next(), None);
+        list.repeat = Repeat::List;
+        assert_eq!(list.automatic_next(), Some(0));
+        assert_eq!(list.next_index(), None);
+        list.repeat = Repeat::Track(list.items[1].query.clone());
+        assert_eq!(list.automatic_next(), Some(1));
+    }
+
+    #[test]
+    fn persists_resolved_video_and_repeat_without_changing_query() {
+        let mut list = Playlist::default_list();
+        let query = list.items[0].query.clone();
+        let url = "https://www.youtube.com/watch?v=abcdefghijk";
+        assert!(list.remember_url(&query, url.into()));
+        list.repeat = Repeat::Track(query.clone());
+        let restored = Playlist::from_json_or_default(&list.to_json().unwrap());
+        assert_eq!(restored.items[0].resolved_url.as_deref(), Some(url));
+        assert_eq!(restored.items[0].query, query);
+        assert_eq!(restored.repeat, list.repeat);
+    }
+
     use super::*;
 
     #[test]

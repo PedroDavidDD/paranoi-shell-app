@@ -55,6 +55,35 @@ fn tool(name: &str) -> Option<PathBuf> {
     pi_rpc::find_program(&format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// Resolve metadata only; never download or start a second audio stream.
+pub fn resolve_url(target: &str) -> Option<String> {
+    let search = target.strip_prefix("ytdl://")?;
+    if !search.starts_with("ytsearch") {
+        return None;
+    }
+    let mut command = pi_rpc::command(tool("yt-dlp")?);
+    command
+        .args([
+            "--ignore-config",
+            "--flat-playlist",
+            "--skip-download",
+            "--print",
+            "id",
+            "--",
+            search,
+        ])
+        .env("PATH", pi_rpc::child_path())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let (ok, output) = pi_rpc::output_within(&mut command, START)?;
+    let id = output.trim();
+    (ok && id.len() == 11
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| format!("https://www.youtube.com/watch?v={id}"))
+}
+
 /// How many times the user cancelled or replaced a YouTube load.
 static STOPS: AtomicUsize = AtomicUsize::new(0);
 

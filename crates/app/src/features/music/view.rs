@@ -166,6 +166,12 @@ impl Music {
 
     /// Numbered YouTube playlist/history with `.txt` import and export.
     fn render_playlist(&self, cx: &mut Context<Self>) -> Div {
+        use gentle_core::youtube::Repeat;
+        let repeat_label = match &self.playlist.repeat {
+            Repeat::Off => "music.youtube.repeat.off",
+            Repeat::List => "music.youtube.repeat.list",
+            Repeat::Track(_) => "music.youtube.repeat.track",
+        };
         let rows: Vec<_> = (0..self.playlist.len())
             .map(|index| self.render_playlist_row(index, cx))
             .collect();
@@ -188,6 +194,28 @@ impl Music {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(
+                        ActionButton::new("music-youtube-repeat")
+                            .ghost()
+                            .xsmall()
+                            .label(language::text(cx, repeat_label))
+                            .disabled(self.playlist.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.playlist.repeat = match &this.playlist.repeat {
+                                    Repeat::Off => Repeat::List,
+                                    Repeat::List => this
+                                        .playlist
+                                        .current_entry()
+                                        .or_else(|| this.playlist.items.first())
+                                        .map_or(Repeat::Off, |entry| {
+                                            Repeat::Track(entry.query.clone())
+                                        }),
+                                    Repeat::Track(_) => Repeat::Off,
+                                };
+                                this.save_playlist(cx);
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         ActionButton::new("music-youtube-import")
                             .ghost()
@@ -253,6 +281,16 @@ impl Music {
                     .py_1()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if matches!(this.playlist.repeat, gentle_core::youtube::Repeat::Track(_)) {
+                            this.playlist.repeat = gentle_core::youtube::Repeat::Track(
+                                this.playlist
+                                    .items
+                                    .get(index)
+                                    .map(|entry| entry.query.clone())
+                                    .unwrap_or_default(),
+                            );
+                            this.save_playlist(cx);
+                        }
                         this.play_playlist_index(index, cx);
                     }))
                     .child(

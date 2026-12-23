@@ -543,6 +543,38 @@ impl Music {
             .detach();
     }
 
+    fn prepare_next(&self, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .playlist
+            .automatic_next()
+            .and_then(|index| self.playlist.items.get(index))
+            .filter(|entry| entry.resolved_url.is_none())
+        else {
+            return;
+        };
+        let query = entry.query.clone();
+        let Some(target) = gentle_core::youtube::target(&query) else {
+            return;
+        };
+        if !target.starts_with("ytdl://ytsearch") {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let url = cx
+                .background_executor()
+                .spawn(async move { youtube::resolve_url(&target) })
+                .await;
+            if let Some(url) = url {
+                let _ = this.update(cx, |this, cx| {
+                    if this.playlist.remember_url(&query, url) {
+                        this.save_playlist(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn toggle_playlist(&mut self, cx: &mut Context<Self>) {
         self.playlist_open = !self.playlist_open;
         cx.notify();
@@ -656,7 +688,7 @@ impl Music {
             cx.emit(MusicChanged);
         }
         if ended {
-            if let Some(next_index) = self.playlist.next_index() {
+            if let Some(next_index) = self.playlist.automatic_next() {
                 self.play_playlist_index(next_index, cx);
                 return;
             }
@@ -727,7 +759,13 @@ impl Music {
         let Some(entry) = self.playlist.select(index).cloned() else {
             return;
         };
-        let Some(target) = gentle_core::youtube::target(&entry.query) else {
+        let Some(target) = entry
+            .resolved_url
+            .as_deref()
+            .and_then(gentle_core::youtube::target)
+            .filter(|target| !target.starts_with("ytdl://ytsearch"))
+            .or_else(|| gentle_core::youtube::target(&entry.query))
+        else {
             self.note = Some((language::text(cx, "music.youtube.not_a_link"), false));
             cx.notify();
             return;
@@ -738,16 +776,24 @@ impl Music {
         let volume = self.volume.read(cx).value().start().round() as u32;
         self.auto_advance = false;
         self.job = Some(Job::Finding(entry.title));
+        let query = entry.query;
         self.note = None;
         cx.notify();
         self._job = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let url = youtube::resolve_url(&target);
+                    let playable = url
+                        .as_deref()
+                        .and_then(gentle_core::youtube::target)
+                        .unwrap_or(target);
                     exclusively(silence_gentle, || {
-                        youtube::load(&target, volume, ticket).map_err(Failure::YouTube)
+                        youtube::load(&playable, volume, ticket).map_err(Failure::YouTube)
                     })?;
-                    youtube::wait_loaded(ticket).map_err(Failure::YouTube)
+                    youtube::wait_loaded(ticket)
+                        .map(|track| (track, url))
+                        .map_err(Failure::YouTube)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -756,9 +802,17 @@ impl Music {
                 }
                 this.job = None;
                 match result {
-                    Ok(track) => {
+                    Ok((track, url)) => {
                         this.auto_advance = track.is_some();
+                        if track.is_some()
+                            && url.is_some_and(|url| this.playlist.remember_url(&query, url))
+                        {
+                            this.save_playlist(cx);
+                        }
                         this.apply_track(track, window, cx);
+                        if this.auto_advance {
+                            this.prepare_next(cx);
+                        }
                     }
                     Err(failure) => {
                         this.auto_advance = false;
