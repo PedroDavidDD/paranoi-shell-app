@@ -144,7 +144,10 @@ impl Music {
                 let details = place.unwrap_or_else(|| language::text(cx, "music.youtube.subtitle"));
                 return (entry.title.clone(), details);
             }
-            return ("YouTube".to_string(), language::text(cx, "music.youtube.subtitle"));
+            return (
+                "YouTube".to_string(),
+                language::text(cx, "music.youtube.subtitle"),
+            );
         }
         match &self.state {
             Some(state) => {
@@ -154,7 +157,10 @@ impl Music {
                 }
                 (state.name.clone(), details)
             }
-            None => (language::text(cx, "music.title"), language::text(cx, "music.subtitle")),
+            None => (
+                language::text(cx, "music.title"),
+                language::text(cx, "music.subtitle"),
+            ),
         }
     }
 
@@ -414,7 +420,9 @@ impl Music {
         h_flex()
             .flex_1()
             .gap_2()
-            .when(with_divider, |d| d.child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border())))
+            .when(with_divider, |d| {
+                d.child(div().w(px(1.)).h(rems(1.)).mx_1().bg(ui::border()))
+            })
             .child(Icon::new(IconName::Volume2).small().text_color(ui::faint()))
             .child(
                 div().flex_1().child(
@@ -438,9 +446,9 @@ impl Music {
     fn render_track(&self, cx: &mut Context<Self>) -> Div {
         let track = self.track.as_ref().filter(|track| !track.loading);
         let playing = track.is_some_and(|track| track.playing);
-        let body = v_flex()
-            .gap_3()
-            .when(!self.playlist_open, |d| d.child(self.render_equalizer(playing, cx)));
+        let body = v_flex().gap_3().when(!self.playlist_open, |d| {
+            d.child(self.render_equalizer(playing, cx))
+        });
         let Some(track) = track else {
             if !self.playlist_open && !self.playlist.is_empty() && self.job.is_none() {
                 return v_flex()
@@ -538,11 +546,9 @@ impl Music {
                             .min_w_0()
                             .child(Input::new(&self.query).appearance(false).small()),
                     )
-                    .child(
-                        ui::key_button("music-query-send", "↵").on_click(
-                            cx.listener(|this, _, window, cx| this.submit_query(window, cx)),
-                        ),
-                    ),
+                    .child(ui::key_button("music-query-send", "↵").on_click(
+                        cx.listener(|this, _, window, cx| this.submit_query(window, cx)),
+                    )),
             )
             .child(self.render_note("music.youtube.hint", cx))
     }
