@@ -6,7 +6,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,7 @@ struct Mpv {
     address: String,
 }
 
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static MPV: Mutex<Option<Mpv>> = Mutex::new(None);
 
 fn mpv() -> MutexGuard<'static, Option<Mpv>> {
@@ -201,6 +202,9 @@ fn end(mpv: Option<Mpv>) {
 
 fn start(volume: u32) -> Result<(), Error> {
     let mut running = mpv();
+    if SHUTTING_DOWN.load(Ordering::Acquire) {
+        return Err(Error::Stopped);
+    }
     if running.is_some() {
         return Ok(());
     }
@@ -225,6 +229,7 @@ fn start(volume: u32) -> Result<(), Error> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| Error::Unavailable)?;
+    pi_rpc::contain(&child);
     let mpv = Mpv { child, address };
     if send(
         &mpv.address,
@@ -326,6 +331,13 @@ pub fn seek_percent(percent: f32) -> Result<Option<Playback>, Error> {
 pub fn silence() {
     // One that doesn't answer is ended by the attempt.
     let _ = set_paused(true);
+}
+
+/// Prevent pending loads from starting mpv after app shutdown.
+pub fn shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::Release);
+    cancel();
+    quit();
 }
 
 /// End mpv, if it runs.

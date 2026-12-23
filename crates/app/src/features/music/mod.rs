@@ -989,8 +989,7 @@ impl Music {
     /// saw it play. A player started elsewhere (`/gentle:music` in a
     /// terminal) keeps playing. Blocking, but bounded requests.
     pub fn shutdown(&self) {
-        youtube::cancel();
-        youtube::quit();
+        youtube::shutdown();
         if self.started_here {
             let _ = run_request("stop", None, None, CONTROL_TIMEOUT);
         }
