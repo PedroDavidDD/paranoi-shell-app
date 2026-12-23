@@ -60,6 +60,7 @@ pub enum Repeat {
     Off,
     List,
     Track(String),
+    Selected(Vec<String>),
 }
 
 /// Persisted YouTube track list with an optional active index.
@@ -134,12 +135,57 @@ impl Playlist {
         (next < self.items.len()).then_some(next)
     }
 
+    pub fn repeats_item(&self, query: &str) -> bool {
+        match &self.repeat {
+            Repeat::Track(track) => track == query,
+            Repeat::Selected(tracks) => tracks.iter().any(|track| track == query),
+            _ => false,
+        }
+    }
+
+    pub fn selected_repeat_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|entry| self.repeats_item(&entry.query))
+            .count()
+    }
+
+    pub fn toggle_repeat_item(&mut self, index: usize) {
+        let Some(query) = self.items.get(index).map(|entry| entry.query.clone()) else {
+            return;
+        };
+        let mut selected: Vec<_> = self
+            .items
+            .iter()
+            .filter(|entry| self.repeats_item(&entry.query))
+            .map(|entry| entry.query.clone())
+            .collect();
+        if let Some(position) = selected.iter().position(|track| track == &query) {
+            selected.remove(position);
+        } else {
+            selected.push(query);
+        }
+        self.repeat = if selected.is_empty() {
+            Repeat::Off
+        } else {
+            Repeat::Selected(selected)
+        };
+    }
+
     pub fn automatic_next(&self) -> Option<usize> {
         match &self.repeat {
             Repeat::Off => self.next_index(),
             Repeat::List => self
                 .next_index()
                 .or_else(|| (!self.is_empty()).then_some(0)),
+            Repeat::Selected(_) => {
+                let start = self.current.map_or(0, |index| index + 1);
+                let matches = |index: &usize| self.repeats_item(&self.items[*index].query);
+                (start..self.items.len())
+                    .find(matches)
+                    .or_else(|| (0..start.min(self.items.len())).find(matches))
+                    .or_else(|| self.next_index())
+            }
             Repeat::Track(query) => self
                 .items
                 .iter()
@@ -375,6 +421,23 @@ pub fn clock(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_repeat_cycles_only_marked_rows_in_playlist_order() {
+        let mut list = Playlist::default_list();
+        list.add_or_select("third song");
+        list.toggle_repeat_item(2);
+        list.toggle_repeat_item(0);
+        assert_eq!(list.selected_repeat_count(), 2);
+        assert_eq!(list.automatic_next(), Some(0));
+        list.select(0);
+        assert_eq!(list.automatic_next(), Some(2));
+        assert_eq!(list.next_index(), Some(1));
+        list.toggle_repeat_item(0);
+        assert_eq!(list.selected_repeat_count(), 1);
+        list.toggle_repeat_item(2);
+        assert_eq!(list.repeat, Repeat::Off);
+    }
+
     #[test]
     fn automatic_repeat_does_not_change_manual_next() {
         let mut list = Playlist::default_list();

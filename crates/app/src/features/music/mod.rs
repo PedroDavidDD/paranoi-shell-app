@@ -201,6 +201,7 @@ pub struct Music {
     playlist: Playlist,
     /// Whether the numbered YouTube list panel is open.
     playlist_open: bool,
+    confirm_repeat_list: bool,
     /// Advance to the next playlist entry when the current YouTube track ends.
     auto_advance: bool,
     job: Option<Job>,
@@ -293,6 +294,7 @@ impl Music {
             track: None,
             playlist: load_playlist(),
             playlist_open: false,
+            confirm_repeat_list: false,
             auto_advance: false,
             job: None,
             note: None,

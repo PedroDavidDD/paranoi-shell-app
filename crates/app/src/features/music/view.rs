@@ -167,11 +167,8 @@ impl Music {
     /// Numbered YouTube playlist/history with `.txt` import and export.
     fn render_playlist(&self, cx: &mut Context<Self>) -> Div {
         use gentle_core::youtube::Repeat;
-        let repeat_label = match &self.playlist.repeat {
-            Repeat::Off => "music.youtube.repeat.off",
-            Repeat::List => "music.youtube.repeat.list",
-            Repeat::Track(_) => "music.youtube.repeat.track",
-        };
+        let selected = self.playlist.selected_repeat_count();
+        let repeat_list = self.playlist.repeat == Repeat::List;
         let rows: Vec<_> = (0..self.playlist.len())
             .map(|index| self.render_playlist_row(index, cx))
             .collect();
@@ -198,21 +195,21 @@ impl Music {
                         ActionButton::new("music-youtube-repeat")
                             .ghost()
                             .xsmall()
-                            .label(language::text(cx, repeat_label))
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .selected(repeat_list)
+                            .tooltip(language::text(cx, "music.youtube.repeat.list"))
                             .disabled(self.playlist.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.playlist.repeat = match &this.playlist.repeat {
-                                    Repeat::Off => Repeat::List,
-                                    Repeat::List => this
-                                        .playlist
-                                        .current_entry()
-                                        .or_else(|| this.playlist.items.first())
-                                        .map_or(Repeat::Off, |entry| {
-                                            Repeat::Track(entry.query.clone())
-                                        }),
-                                    Repeat::Track(_) => Repeat::Off,
-                                };
-                                this.save_playlist(cx);
+                                if this.playlist.selected_repeat_count() > 0 {
+                                    this.confirm_repeat_list = true;
+                                } else {
+                                    this.playlist.repeat = if this.playlist.repeat == Repeat::List {
+                                        Repeat::Off
+                                    } else {
+                                        Repeat::List
+                                    };
+                                    this.save_playlist(cx);
+                                }
                                 cx.notify();
                             })),
                     )
@@ -259,6 +256,49 @@ impl Music {
             .border_1()
             .border_color(ui::border())
             .child(header)
+            .when(selected > 0, |d| {
+                d.child(div().text_xs().text_color(ui::accent()).child(format!(
+                    "{} ({selected})",
+                    language::text(cx, "music.youtube.repeat.selected")
+                )))
+            })
+            .when(self.confirm_repeat_list, |d| {
+                d.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(language::text(cx, "music.youtube.repeat.confirm")),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    ActionButton::new("music-repeat-confirm")
+                                        .small()
+                                        .primary()
+                                        .label(language::text(cx, "music.youtube.repeat.continue"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_repeat_list = false;
+                                            this.playlist.repeat = Repeat::List;
+                                            this.save_playlist(cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    ActionButton::new("music-repeat-cancel")
+                                        .small()
+                                        .ghost()
+                                        .label(language::text(cx, "music.youtube.repeat.cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_repeat_list = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .child(list_body)
     }
 
@@ -281,16 +321,6 @@ impl Music {
                     .py_1()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if matches!(this.playlist.repeat, gentle_core::youtube::Repeat::Track(_)) {
-                            this.playlist.repeat = gentle_core::youtube::Repeat::Track(
-                                this.playlist
-                                    .items
-                                    .get(index)
-                                    .map(|entry| entry.query.clone())
-                                    .unwrap_or_default(),
-                            );
-                            this.save_playlist(cx);
-                        }
                         this.play_playlist_index(index, cx);
                     }))
                     .child(
@@ -319,6 +349,19 @@ impl Music {
                                     .child(entry.title.clone()),
                             ),
                     ),
+            )
+            .child(
+                ActionButton::new(("music-youtube-loop", index))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .selected(self.playlist.repeats_item(&entry.query))
+                    .tooltip(language::text(cx, "music.youtube.repeat.track"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.playlist.toggle_repeat_item(index);
+                        this.save_playlist(cx);
+                        cx.notify();
+                    })),
             )
             .child(
                 ActionButton::new(("music-youtube-remove", index))
