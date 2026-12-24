@@ -295,6 +295,31 @@ pub fn wait_loaded(ticket: Ticket) -> Result<Option<Playback>, Error> {
     }
 }
 
+/// Keep a separate event connection for the current track. Normal command
+/// connections disable events. A stop, replacement or disconnect is not EOF.
+pub fn watch_end(ticket: Ticket, ended: async_channel::Sender<()>) {
+    let Some(address) = mpv().as_ref().map(|player| player.address.clone()) else {
+        return;
+    };
+    let Ok(stream) = connect(&address) else {
+        return;
+    };
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        if ticket.is_stale() {
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if event["event"] == "end-file" {
+            if event["reason"] == "eof" {
+                let _ = ended.try_send(());
+            }
+            return;
+        }
+    }
+}
+
 fn ask_playback() -> Result<Option<Playback>, Error> {
     let commands = PROPERTIES.map(|name| json!(["get_property", name]));
     Ok(youtube::playback(&ask(commands.to_vec())?))

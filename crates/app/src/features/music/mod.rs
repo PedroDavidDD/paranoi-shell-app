@@ -228,6 +228,9 @@ pub struct Music {
     volume_touched: Option<Instant>,
     /// This app started the player, so quitting the app stops it.
     started_here: bool,
+    poll_flash: bool,
+    _flash: Task<()>,
+    _end_event: Task<()>,
     _poll: Task<()>,
     _job: Task<()>,
     _status: Task<()>,
@@ -309,6 +312,9 @@ impl Music {
             volume_pending: None,
             volume_touched: None,
             started_here: false,
+            poll_flash: false,
+            _flash: Task::ready(()),
+            _end_event: Task::ready(()),
             _poll: Task::ready(()),
             _job: Task::ready(()),
             _status: Task::ready(()),
@@ -334,7 +340,22 @@ impl Music {
                 if !asks {
                     continue;
                 }
-                let Ok(source) = this.update(cx, |this, _| this.source) else {
+                let Ok((source, ticket)) = this.update(cx, |this, cx| {
+                    if this.youtube_playing() {
+                        this.poll_flash = true;
+                        cx.emit(MusicChanged);
+                        this._flash = cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(180))
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.poll_flash = false;
+                                cx.emit(MusicChanged);
+                            });
+                        });
+                    }
+                    (this.source, youtube::ticket())
+                }) else {
                     return;
                 };
                 let (result, track) = cx
@@ -344,7 +365,9 @@ impl Music {
                 if this
                     .update_in(cx, |this, window, cx| {
                         this.apply(result, window, cx);
-                        this.apply_track(track, window, cx);
+                        if !ticket.is_stale() && this.job.is_none() {
+                            this.apply_track(track, window, cx);
+                        }
                     })
                     .is_err()
                 {
@@ -391,6 +414,38 @@ impl Music {
     /// The button shows: gentle-stream is installed and runs here.
     pub fn available(&self) -> bool {
         self.status.as_ref().is_some_and(MusicStatus::usable)
+    }
+
+    fn youtube_playing(&self) -> bool {
+        self.source == Source::YouTube
+            && self
+                .track
+                .as_ref()
+                .is_some_and(|track| track.playing && !track.loading)
+    }
+
+    fn watch_track_end(
+        &mut self,
+        ticket: youtube::Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || youtube::watch_end(ticket, tx));
+        self._end_event = cx.spawn_in(window, async move |this, cx| {
+            if rx.recv().await.is_err() {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !ticket.is_stale()
+                    && this.source == Source::YouTube
+                    && this.auto_advance
+                    && this.job.is_none()
+                {
+                    this.apply_track(None, window, cx);
+                }
+            });
+        });
     }
 
     pub fn playing(&self) -> bool {
@@ -813,6 +868,7 @@ impl Music {
                         }
                         this.apply_track(track, window, cx);
                         if this.auto_advance {
+                            this.watch_track_end(ticket, window, cx);
                             this.prepare_next(cx);
                         }
                     }

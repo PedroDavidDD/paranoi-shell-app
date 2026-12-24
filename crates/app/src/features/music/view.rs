@@ -728,6 +728,7 @@ pub fn title_button(music: &Entity<Music>, cx: &App) -> Option<AnyElement> {
     }
     let trigger = MusicTrigger {
         playing: model.playing(),
+        flash: model.youtube_playing() && model.poll_flash,
         open: model.is_open(),
     };
     let content = music.clone();
@@ -760,6 +761,7 @@ pub fn title_button(music: &Entity<Music>, cx: &App) -> Option<AnyElement> {
 
 #[derive(IntoElement)]
 struct MusicTrigger {
+    flash: bool,
     playing: bool,
     open: bool,
 }
@@ -780,6 +782,17 @@ impl RenderOnce for MusicTrigger {
         const BARS: [f32; 3] = [6., 11., 8.];
         div()
             .id("music-button")
+            .relative()
+            .when(self.flash, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .w(px(14.))
+                        .h(px(2.))
+                        .bg(ui::petal()),
+                )
+            })
             .role(Role::Button)
             .aria_label(language::text(cx, "music.title"))
             .aria_expanded(self.open)
